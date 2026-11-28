@@ -1,0 +1,15 @@
+brown_cable
+blue_cable
+earth_cable
+back_box
+double_socket
+socket_cover
+flat_screwdriver
+phillips_screwdriver
+wire_stripper
+mounting_screw
+terminal_screw
+stripped_brown_cable
+stripped_blue_cable
+stripped_earth_cable
+socket_rear

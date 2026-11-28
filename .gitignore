@@ -1,0 +1,15 @@
+# generated
+dataset/
+hardware/build/
+training/yolov5/
+training/.venv/
+training/runs/
+training/quantize_result/
+training/compiled/
+kr260/results/
+__pycache__/
+*.pyc
+
+# editor / office lock files
+.~lock.*#
+*.swp

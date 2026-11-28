@@ -1,0 +1,170 @@
+% Proofread version of docs/original/guide_to_run_aieb_custom_data_to_dpu.pdf
+% Build: pdflatex guide_to_run_aieb_custom_data_on_dpu.tex   (run twice)
+\documentclass[11pt,a4paper]{article}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage[british]{babel}
+\usepackage[margin=25mm]{geometry}
+\usepackage{microtype}
+\usepackage{parskip}
+\usepackage{needspace}
+\usepackage{xcolor}
+\usepackage{enumitem}
+\usepackage{titlesec}
+\usepackage{listings}
+\usepackage[most]{tcolorbox}
+\usepackage[hidelinks]{hyperref}
+
+\definecolor{codebg}{HTML}{F4F5F7}
+\definecolor{rule}{HTML}{C9CDD3}
+\definecolor{accent}{HTML}{1F4E79}
+\definecolor{notebg}{HTML}{FFF6E0}
+\definecolor{noterule}{HTML}{E0A800}
+
+\titleformat{\section}{\large\bfseries\color{accent}}{\thesection}{0.75em}{}
+\titlespacing*{\section}{0pt}{1.4em}{0.5em}
+
+\lstset{
+  basicstyle=\ttfamily\small,
+  backgroundcolor=\color{codebg},
+  frame=single, rulecolor=\color{rule}, framesep=6pt,
+  xleftmargin=6pt, xrightmargin=6pt,
+  columns=fullflexible, keepspaces=true,
+  breaklines=true, breakatwhitespace=false,
+  postbreak=\mbox{\textcolor{gray}{$\hookrightarrow$}\space},
+  upquote=true, showstringspaces=false,
+  aboveskip=0.6em, belowskip=0.8em
+}
+
+\newtcolorbox{importantnote}{colback=notebg, colframe=noterule, boxrule=0.6pt,
+  arc=2pt, left=8pt, right=8pt, top=6pt, bottom=6pt,
+  title=\textbf{Important note}, coltitle=black, colbacktitle=notebg,
+  attach title to upper={\par\smallskip}}
+
+\newcommand{\fpath}[1]{\texttt{#1}}
+
+\begin{document}
+
+{\LARGE\bfseries\color{accent} Guide to running the AIEB model on custom data\\[0.2em] with the KR260 DPU\par}
+\vspace{0.4em}
+{\color{gray} Kria KR260 \textbullet{} PYNQ-DPU \textbullet{} YOLOv5s (15 classes)\par}
+\vspace{0.6em}
+
+\section{Transfer the model to the KR260}
+
+From the \fpath{SparkyEye} folder on the host computer,
+copy the model to the board:
+
+\begin{lstlisting}
+scp models/aieb.xmodel ubuntu@<KR260_IP>:~/
+\end{lstlisting}
+
+Then, on the KR260, move it into the PYNQ-DPU notebook folder:
+
+\begin{lstlisting}
+sudo mv ~/aieb.xmodel /root/jupyter_notebooks/pynq-dpu/
+\end{lstlisting}
+
+\section{Create the AIEB class list}
+
+On the KR260, create \fpath{classes.txt}, one class name per line, in class-ID order:
+
+\begin{lstlisting}
+sudo tee /root/jupyter_notebooks/pynq-dpu/classes.txt > /dev/null <<'EOF'
+brown_cable
+blue_cable
+earth_cable
+back_box
+double_socket
+socket_cover
+flat_screwdriver
+phillips_screwdriver
+wire_stripper
+mounting_screw
+terminal_screw
+stripped_brown_cable
+stripped_blue_cable
+stripped_earth_cable
+socket_rear
+EOF
+\end{lstlisting}
+
+\section{Modify the detection script}
+
+Before running the DPU, make two changes to
+\fpath{ros2-drone-detect-objects.py}:
+
+\begin{enumerate}[leftmargin=*, itemsep=0.2em]
+  \item change it from camera detection to image detection, so that it reads
+        the test images instead of the camera feed;
+  \item change it to load the correct class file, \fpath{classes.txt}.
+\end{enumerate}
+
+\needspace{14\baselineskip}
+\section{Run the DPU from the terminal on the KR260}
+
+Object detection (Python script):
+
+\begin{lstlisting}
+ubuntu@kria:~$ sudo su
+root@kria:/home/ubuntu# source /etc/profile.d/pynq_venv.sh
+(pynq-venv) root@kria:/home/ubuntu# source /opt/ros/humble/setup.bash
+(pynq-venv) root@kria:/home/ubuntu# export LD_LIBRARY_PATH=/usr/lib
+(pynq-venv) root@kria:/home/ubuntu# cd $PYNQ_JUPYTER_NOTEBOOKS/pynq-dpu
+(pynq-venv) root@kria:~/jupyter_notebooks/pynq-dpu# python3 ros2-drone-detect-objects.py
+\end{lstlisting}
+
+\section{Test images}
+
+The \fpath{images} folder in \fpath{SparkyEye} contains
+photographs for testing.
+
+\begin{importantnote}
+Images must be the same size as the DPU model input, 640\,\texttimes\,640
+pixels, when they are passed to the DPU. The test photographs are
+1280\,\texttimes\,720 pixels, so the detection script must resize them
+(letterbox them, as in training) before inference.
+\end{importantnote}
+
+\newpage
+\section*{Editor's notes}
+
+{\small\sloppy
+This version corrects spelling, grammar and formatting (UK spelling, sentence
+case instead of capitals throughout). It also makes the following changes of
+substance, which should be checked by the author.
+
+\begin{enumerate}[leftmargin=*, itemsep=0.35em]
+  \item \textbf{Paths updated.} The project folder is now
+        \fpath{SparkyEye} (it was
+        \fpath{pynq-original-dpu-model\_new}). The model is in \fpath{models/}
+        and the test photographs are in \fpath{images/} (it was \fpath{IMAGES}).
+  \item \textbf{Class list command.} The original ran
+        \fpath{cd /root/jupyter\_notebooks/pynq-dpu} as the \fpath{ubuntu}
+        user. That fails, because ordinary users cannot enter \fpath{/root}.
+        The corrected command gives \fpath{sudo tee} the full path instead.
+  \item \textbf{Command sequence.} In the original, the prompt showed
+        \fpath{\textasciitilde/jupyter\_notebooks/pynq-dpu} before the
+        \fpath{cd} into that folder. The \fpath{export} line had a damaged
+        prompt, and two commands were split across lines. The commands are
+        now in the order they are run and each is on one line.
+  \item \textbf{Important note reworded.} The original said the images must
+        be ``the same size for execute in DPU''. The model input is
+        640\,\texttimes\,640 and the photographs are 1280\,\texttimes\,720,
+        so the note now states that the script must resize them.
+  \item \textbf{Overlay (please check).} \fpath{aieb.xmodel} is compiled for a
+        B512 DPU (\fpath{DPUCZDX8G\_ISA1\_B512}). The default DPU-PYNQ overlay
+        for the KR260 is B4096 and will not run this model. Make sure the
+        script loads the B512 overlay supplied in \fpath{overlay/}
+        (\fpath{dpu.bit}, \fpath{dpu.hwh} and \fpath{dpu.xclbin}).
+  \item \textbf{Library path.} \fpath{export LD\_LIBRARY\_PATH=/usr/lib}
+        replaces any existing value instead of adding to it. It has been kept
+        as in the original.
+  \item \textbf{Alternative to step 3.} \fpath{kr260/aieb\_detect\_images.py}
+        in the project already detects objects in a folder of images, with
+        the classes, resizing and B512 overlay handled. See
+        \fpath{README.md}.
+\end{enumerate}
+}
+
+\end{document}
