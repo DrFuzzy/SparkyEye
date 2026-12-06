@@ -7,10 +7,13 @@ A YOLOv5s detector for 15 classes of electrical-installation parts and tools
 (cables, back box, double socket, screwdrivers and so on), running on the
 DPUCZDX8G deep-learning processor of a Kria KR260 under PYNQ.
 
-The repository holds a working model and overlay, the photographs for a new
-training run, and scripts for every stage. Those stages are labelling,
-training, quantisation and compilation, deployment and, optionally,
-rebuilding the FPGA hardware.
+The repository holds a working model and overlay, the labelled dataset, and
+scripts for every stage: labelling, training, quantisation and compilation,
+deployment and, optionally, rebuilding the FPGA hardware. It also holds the
+ROS 2 inspection pipeline that turns detections into wiring findings
+(`software/ros2_ws/`), a PX4/Gazebo simulation set-up for a UAV carrying the
+camera (`simulation/px4/`), recorded results (`experiments/results/`) and the
+ISARC paper (`paper/`).
 
 ---
 
@@ -21,12 +24,20 @@ but have **never been run**, so expect to debug them on first use.
 
 | Stage | Script(s) | Status |
 | --- | --- | --- |
-| Existing model + overlay on the board | `models/aieb.xmodel`, `overlay/` | Working (used to produce the original guide) |
-| Board detection script | `kr260/aieb_detect_images.py` | Pre/post-processing maths tested on a PC with synthetic data; **not yet run on the board** |
-| Deploy to board | `kr260/deploy.sh` | **Not yet run** |
-| Label import and dataset split | `training/import_labels.py`, `training/prepare_dataset.py` | Tested |
-| Training | `training/setup_env.sh`, `training/train.sh` | **Not yet run** (standard YOLOv5 v7.0) |
-| Quantisation and compilation | `training/run_vitis_ai.sh`, `training/quantise.py` | **Not yet run**; most likely to need debugging |
+| Existing model + overlay on the board | `models/aieb.xmodel`, `hardware/overlay/` | Working (used to produce the original guide) |
+| Board detection script | `software/board/aieb_detect_images.py` | Pre/post-processing maths tested on a PC with synthetic data; **not yet run on the board** |
+| Deploy to board | `software/board/deploy.sh` | **Not yet run** |
+| Dataset | `datasets/aieb/` | **Labelled**: 339 images, 15 classes, fixed split 237 / 68 / 34 (train / val / test) |
+| Label import and dataset split | `software/training/import_labels.py`, `software/training/prepare_dataset.py` | Tested (all 339 labels validate) |
+| FP32 training (SiLU, earlier run) | `models/aieb_fp32.pt` | Done: 100 epochs, val mAP@0.5 = 0.899, mAP@0.5:0.95 = 0.666 (`experiments/results/aieb_train_100ep/`) |
+| Training with LeakyReLU | `software/training/setup_env.sh`, `software/training/train.sh` | **Not yet run**; needed for the DPU, see [the warning below](#facts-about-the-existing-model-and-overlay) |
+| ROS 2 inspection pipeline | `software/ros2_ws/` | Builds with ROS 2 Humble (19 packages, `colcon build`, checked in the `ros:humble` container) |
+| UAV simulation | `simulation/px4/setup_px4.sh` | Patch checked against PX4 v1.15.4; the Gazebo model and world it needs are **missing** (to be added; see `simulation/px4/README.md`) |
+
+All runs so far (training, validation, ROS 2 pipeline, CPU latency) were on a
+host PC. **Next step:** retrain with LeakyReLU, recompile, and run the DPU
+model and the ROS 2 pipeline on the KR260, including the on-board CPU baseline.
+| Quantisation and compilation | `software/training/run_vitis_ai.sh`, `software/training/quantise.py` | **Not yet run**; most likely to need debugging |
 | Vivado platform | `hardware/vivado/create_platform.tcl` | Tested with Vivado 2025.2 (XSA builds and validates) |
 | Overlay build | `hardware/vitis/build_overlay.sh` | **Not yet run** |
 
@@ -36,20 +47,29 @@ but have **never been run**, so expect to debug them on first use.
 
 | Path | Contents |
 | --- | --- |
-| `images/` | 237 photographs, 1280 × 720 (training data and board test images) |
-| `labels/` | YOLO annotations, one `<image name>.txt` per image (**empty: labelling is the first job**) |
+| `datasets/aieb/images/` | 339 photographs, 1280 × 720 |
+| `datasets/aieb/labels/` | YOLO annotations, one `<image name>.txt` per image |
+| `datasets/aieb/splits/` | Fixed train / val / test lists (237 / 68 / 34 images) |
+| `datasets/aieb_640/` | The same images and split letterboxed to 640 × 640, labels rescaled to match; the inputs of the 100-epoch run in `experiments/results/aieb_train_100ep/` (`data.yaml` for YOLOv5) |
 | `models/aieb.xmodel` | Compiled model: YOLOv5s, 640 × 640 input, `DPUCZDX8G_ISA1_B512`, Vitis AI 3.5 |
+| `models/aieb_fp32.pt` | FP32 PyTorch checkpoint (YOLOv5s with SiLU, 100 epochs); used by the ROS 2 CPU inference node |
 | `models/classes.txt` | The 15 class names, one per line, **in class-ID order** |
-| `overlay/` | `dpu.bit`, `dpu.hwh`, `dpu.xclbin`: one B512 DPU + softmax, 300/600 MHz |
-| `training/` | Label import, dataset split, YOLOv5 training, Vitis AI quantisation and compilation |
-| `kr260/` | Detection script for the board and a deploy script |
+| `hardware/overlay/` | `dpu.bit`, `dpu.hwh`, `dpu.xclbin`: one B512 DPU + softmax, 300/600 MHz |
+| `software/training/` | Label import, dataset split, YOLOv5 training, Vitis AI quantisation and compilation |
+| `software/board/` | Detection script for the board and a deploy script |
+| `software/ros2_ws/src/` | ROS 2 packages of the inspection pipeline (`aieb_*`): camera, YOLO inference, class manager, spatial fusion, validators, cable-colour inspector, reasoning engine, reporting |
+| `software/tools/` | `capture_dataset.py` (ROS 2 node that saves camera frames for the dataset), `depth_scale_check.cpp` (prints the RealSense depth scale) |
+| `simulation/px4/` | PX4 v1.15.4 patch, x500 airframe with sensors, Gazebo feature-wall script, set-up script |
+| `experiments/results/` | Training run, FP32 validation plots, CPU latency, quantisation records, PX4 motor log |
 | `hardware/vivado/` | Vivado script that creates the KR260 extensible platform (XSA) |
 | `hardware/vitis/` | DPU configuration, v++ link configuration, overlay build script |
 | `docs/` | The guide (proofread PDF + LaTeX source) and the original guide |
+| `paper/` | ISARC manuscript (LaTeX; build with `make paper`) |
 
-Generated output is not tracked by git. It goes to `dataset/`,
-`training/runs/`, `training/quantize_result/`, `training/compiled/`,
-`kr260/results/` and `hardware/build/`.
+Generated output is not tracked by git. It goes to `datasets/aieb/split/`,
+`software/training/runs/`, `software/training/quantize_result/`, `software/training/compiled/`,
+`software/board/results/`, `software/ros2_ws/{build,install,log}/`,
+`simulation/px4/PX4-Autopilot/`, `hardware/build/` and `paper/build/`.
 
 ### Facts about the existing model and overlay
 
@@ -58,10 +78,18 @@ Generated output is not tracked by git. It goes to `dataset/`,
   outputs, 80 × 80, 40 × 40 and 20 × 20 × 60 (3 anchors × (5 + 15
   classes)). It was compiled with Vitis AI 3.5 (xcompiler 3.5.0) for
   `DPUCZDX8G_ISA1_B512_0101000016010200`.
-* `overlay/` holds one B512 DPU (ICP 8, OCP 8, PP 4, no URAM) plus the
+* `hardware/overlay/` holds one B512 DPU (ICP 8, OCP 8, PP 4, no URAM) plus the
   softmax kernel. It was built with Vivado 2023.1 for board `kr260_som:1.1`.
 * The model and the overlay match each other. The model will **not** run on
   the default DPU-PYNQ KR260 overlay, which is B4096.
+* **Warning: the deployed model was not trained with LeakyReLU.** The only
+  trained checkpoint (`models/aieb_fp32.pt`, 100 epochs) uses SiLU, but the
+  quantised and compiled model uses LeakyReLU (α = 0.1015625). The activation
+  was replaced at quantisation time without retraining. The FP32 metrics in
+  `experiments/results/aieb_train_100ep/` therefore do **not** describe the
+  model on the DPU, whose accuracy may be much lower. Retrain with
+  `software/training/train.sh` (which uses the LeakyReLU model) before
+  reporting DPU accuracy.
 
 ---
 
@@ -92,15 +120,15 @@ This is the KR260 the original model was run on (recorded on 28 November
 | Vitis AI runtime | Debian packages `libvart`, `libxir`, `libtarget-factory`, `libunilog`, `libvitis-ai-library` **3.5.0-1** (in `/usr/lib`) |
 | XRT | 2.13.479 |
 | CMA | about 1.6 GB (`CmaTotal: 1662976 kB`, boot script variant `cma1600`) |
-| DPU firmware | `/etc/vart.conf` → `firmware: /usr/lib/dpu.xclbin`, which is the B512 `overlay/dpu.xclbin` from this repository (MD5 `048436ccc8ccbeddd44d99a8f50ceaf6`) |
+| DPU firmware | `/etc/vart.conf` → `firmware: /usr/lib/dpu.xclbin`, which is the B512 `hardware/overlay/dpu.xclbin` from this repository (MD5 `048436ccc8ccbeddd44d99a8f50ceaf6`) |
 
 The `pynq-dpu` 2.5 Python package runs here on top of the 3.5 runtime
 libraries. Note that the `dpu.xclbin` bundled inside the `pynq_dpu` package
 (MD5 `270aff550ad24574f5561f581380cd5d`) is a **different** overlay. A
 script that calls `DpuOverlay("dpu.bit")` from a folder with no `dpu.bit`
 falls back to that bundled one, and the B512 model will not load on it.
-Always keep `dpu.bit`, `dpu.hwh` and `dpu.xclbin` from `overlay/` next to the
-script, as `kr260/deploy.sh` does.
+Always keep `dpu.bit`, `dpu.hwh` and `dpu.xclbin` from `hardware/overlay/` next to the
+script, as `software/board/deploy.sh` does.
 
 To compare another board with this one:
 
@@ -140,12 +168,16 @@ against.
    default):
 
    ```bash
-   kr260/deploy.sh <kr260-ip>          # or: kr260/deploy.sh <kr260-ip> <user>
+   software/board/deploy.sh <kr260-ip>          # or: software/board/deploy.sh <kr260-ip> <user>
+   SPLIT=test software/board/deploy.sh <kr260-ip>   # only the 34 test images
    ```
 
-   The script copies the overlay, model, class list, detection script and
-   `images/` to `/root/jupyter_notebooks/aieb` on the board. That folder is
+   The script copies the overlay, model, class list, detection script and the
+   images to `/root/jupyter_notebooks/aieb` on the board. That folder is
    separate from `pynq-dpu/`, so the default overlay there is untouched.
+   `SPLIT` chooses the images: `all` (default, 339), `train`, `val` or `test`
+   (`datasets/aieb/splits/`). The board's `images/` folder is replaced on
+   every deploy, so it holds only the chosen split.
 
 3. Run it (on the KR260):
 
@@ -161,12 +193,14 @@ against.
    a head start for labelling. The script letterboxes each image to
    640 × 640 itself, so images need no resizing beforehand.
 
-### Step 1: label the images
+### Step 1: labels and dataset split
 
-The photographs have no annotations yet, and the detector cannot be trained
-without them. Every object in every image needs a box and a class.
+All 339 photographs are labelled (`datasets/aieb/labels/`), so this step is
+needed only to add photographs or correct labels. New photographs can be
+taken with `software/tools/capture_dataset.py` (a ROS 2 node; press ENTER to
+save the current camera frame to `datasets/aieb/images/`).
 
-Rules:
+Rules for labelling:
 
 * Use **exactly** the class names in `models/classes.txt` (snake_case).
 * Export in **YOLO** format.
@@ -182,62 +216,74 @@ label-studio start
 
 1. Create a project, choose *Object Detection with Bounding Boxes* and
    replace the example labels with the 15 names from `models/classes.txt`.
-2. Import the files in `images/`. Optionally, import the predictions from
-   step 0 and correct them instead of drawing every box.
+2. Import the new files from `datasets/aieb/images/`. Optionally, import the
+   predictions from step 0 and correct them instead of drawing every box.
 3. Label, then choose **Export → YOLO** and unzip the download.
 
-Import the export into `labels/`:
+Import the export into `datasets/aieb/labels/`:
 
 ```bash
-python3 training/import_labels.py --export ~/Downloads/<unzipped export folder>
+python3 software/training/import_labels.py --export ~/Downloads/<unzipped export folder>
 ```
 
 Annotation tools number classes in their own order; Label Studio sorts them
 alphabetically. `import_labels.py` renumbers every label by **name** so the
 IDs match `models/classes.txt`. It prints the mapping it used, and it strips
 the prefixes that Label Studio adds to file names. Labels it replaces are
-backed up to `labels/replaced/`.
+backed up to `datasets/aieb/labels/replaced/`.
 
 Then check the labels and split the data:
 
 ```bash
-python3 training/prepare_dataset.py
+python3 software/training/prepare_dataset.py
 ```
 
-This reports label errors, objects per class (look out for classes with
-few or no examples) and writes `dataset/` (train 85 %, validation 15 %, plus
-up to 200 calibration images). Images without a label file are left out.
+This reports label errors and objects per class, and writes
+`datasets/aieb/split/` (the YOLOv5 data file and image lists, plus 200
+calibration images drawn from the training set). The split is fixed by
+`datasets/aieb/splits/{train,val,test}.txt`, so every model is trained and
+evaluated on the same images; labelled images not in those lists (new
+photographs) are added to the training set. `--random-split` draws a random
+split instead. Images without a label file are left out.
 
 ### Step 2: train (GPU machine)
 
 ```bash
-training/setup_env.sh                  # clones YOLOv5 v7.0, creates training/.venv
-source training/.venv/bin/activate
+software/training/setup_env.sh                  # clones YOLOv5 v7.0, creates software/training/.venv
+source software/training/.venv/bin/activate
 python -c "import torch; print(torch.__version__, torch.cuda.is_available())"   # want True
-training/train.sh
+software/training/train.sh
 ```
 
+`setup_env.sh` applies `software/training/patches/yolov5_v7.0_compat.patch`
+to the YOLOv5 clone (`torch.load(..., weights_only=False)` and Pillow 10's
+`getbbox`), so YOLOv5 v7.0 also runs with newer PyTorch and Pillow.
+
+To repeat the earlier run on its exact inputs, use the letterboxed copy:
+`DATA=datasets/aieb_640/data.yaml EPOCHS=100 BATCH=4 software/training/train.sh`
+(that run used the SiLU model; `train.sh` trains the LeakyReLU one).
+
 Settings are environment variables, for example
-`EPOCHS=300 BATCH=8 DEVICE=0 training/train.sh`. The defaults are 150
+`EPOCHS=300 BATCH=8 DEVICE=0 software/training/train.sh`. The defaults are 150
 epochs, batch 16 and GPU 0; use `DEVICE=cpu` without a GPU.
 
 * The model is YOLOv5s with **LeakyReLU** (α = 0.1015625) instead of SiLU,
-  because the DPU cannot run SiLU (`training/models/yolov5s_aieb.yaml`).
+  because the DPU cannot run SiLU (`software/training/models/yolov5s_aieb.yaml`).
   Training starts from the COCO-pretrained `yolov5s.pt`, which is downloaded
   automatically.
-* Results, plots and mAP are written to `training/runs/aieb/`.
-* The script finishes by writing `training/runs/aieb/weights/best_state_dict.pt`
+* Results, plots and mAP are written to `software/training/runs/aieb/`.
+* The script finishes by writing `software/training/runs/aieb/weights/best_state_dict.pt`
   (the input for step 3) and `models/aieb_meta.json`, which holds the
   trained anchors. The board script reads that file.
 
-If training was run elsewhere, copy `training/runs/aieb/weights/best.pt`
-here and run `python training/export_for_quantisation.py` in the training
+If training was run elsewhere, copy `software/training/runs/aieb/weights/best.pt`
+here and run `python software/training/export_for_quantisation.py` in the training
 environment.
 
 ### Step 3: quantise and compile
 
 ```bash
-training/run_vitis_ai.sh
+software/training/run_vitis_ai.sh
 ```
 
 The script picks the environment automatically:
@@ -255,8 +301,8 @@ The script picks the environment automatically:
 
 To force one or the other, use `VAI_MODE=native` or `VAI_MODE=docker`.
 
-Either way, it calibrates on the images in `dataset/calib.txt`, exports the
-INT8 model, compiles it for B512 with `training/arch.json` and installs the
+Either way, it calibrates on the images in `datasets/aieb/split/calib.txt`, exports the
+INT8 model, compiles it for B512 with `software/training/arch.json` and installs the
 result as `models/aieb.xmodel`. The previous model is moved to
 `models/archive/`.
 
@@ -267,9 +313,61 @@ Repeat step 0, parts 2 and 3, with the new model. `deploy.sh` also copies
 
 ---
 
+## ROS 2 inspection pipeline
+
+`software/ros2_ws/src/` is a ROS 2 Humble workspace (Ubuntu 22.04, as on the
+KR260). The packages are described in the paper (Section 3) and in each
+`package.xml`. The main topics are `/aieb/detections`,
+`/aieb/detections/validated`, `/aieb/spatial/objects[/validated]`,
+`/aieb/cable/terminal_colour_observations`, `/aieb/reasoning/findings` and
+`/aieb/wiring/validation_status`.
+
+```bash
+source /opt/ros/humble/setup.bash
+cd software/ros2_ws
+rosdep install --from-paths src --ignore-src -y
+colcon build
+source install/setup.bash
+export SPARKYEYE_ROOT=/path/to/SparkyEye      # default ~/SparkyEye
+ros2 run aieb_yolo_inference yolo_inference_node
+```
+
+The camera driver is the standard `realsense2_camera` package (colour on
+`/camera/camera/color/image_raw`). `aieb_yolo_inference` runs the FP32 model
+(`models/aieb_fp32.pt`) with PyTorch on the CPU, using the YOLOv5 clone made by
+`software/training/setup_env.sh`; set the `checkpoint` and `yolov5_repo`
+parameters to use other paths. On the KR260 the detector runs on the DPU
+instead (`software/board/aieb_detect_images.py` shows the DPU pre- and
+post-processing); a ROS 2 node that publishes DPU detections on
+`/aieb/detections` is still to be written.
+
+---
+
+## UAV simulation (PX4 + Gazebo)
+
+`simulation/px4/` holds the changes made to PX4-Autopilot v1.15.4 for a Gazebo
+simulation of an x500 quadrotor carrying the sensors. `setup_px4.sh` clones
+PX4, applies them and prints the build command. See
+[simulation/px4/README.md](simulation/px4/README.md).
+
+---
+
+## Recorded results
+
+| Folder | Contents |
+| --- | --- |
+| `experiments/results/aieb_train_100ep/` | YOLOv5s FP32 (SiLU) training run: 100 epochs, batch 4, 640 × 640; `results.csv`, options, hyperparameters, plots |
+| `experiments/results/aieb_fp32_validation/` | Validation plots of the FP32 model (confusion matrix, PR, F1) |
+| `experiments/results/aieb_cpu_latency/` | CPU latency of the FP32 model on 68 validation images: 172 ms per frame (5.8 fps), measured on a **laptop CPU**, not the KR260, with the letterboxed images of `datasets/aieb_640/` (`software/training/benchmark_cpu.py`, which uses the same images by default) |
+| `experiments/results/aieb_quantisation/` | Vitis AI quantisation record (`quant_info.json`, bias correction), Vitis AI inspector report for fingerprint `0x101000016010200` (B512), compiled-model metadata and MD5 of `models/aieb.xmodel` |
+| `experiments/results/silu_vs_leakyrelu_2026_12_06/` | Why the DPU model detects unrelated objects: replacing SiLU by LeakyReLU in the trained weights alone drops val mAP@0.5 from 0.905 to 0.014 |
+| `experiments/results/px4_motor_rpm_2026_09_24/` | Motor speeds logged from a PX4 Gazebo simulation run |
+
+---
+
 ## Rebuilding the hardware (optional)
 
-The existing `overlay/` already matches the model. Rebuild it only to change
+The existing `hardware/overlay/` already matches the model. Rebuild it only to change
 the DPU configuration, such as size, clock or URAM use.
 
 1. **Tools.** Vivado + Vitis 2023.1 is recommended, because DPU IP v4.1
@@ -310,12 +408,12 @@ the DPU configuration, such as size, clock or URAM use.
    vivado -mode batch -source hardware/vivado/create_platform.tcl
    ```
 
-4. **Use the new overlay.** Copy the three `dpu.*` files into `overlay/`.
+4. **Use the new overlay.** Copy the three `dpu.*` files into `hardware/overlay/`.
    If `dpu_conf.vh` was changed, recompile the model against the new
    overlay:
 
    ```bash
-   ARCH_JSON=hardware/build/overlay/arch.json training/run_vitis_ai.sh
+   ARCH_JSON=hardware/build/overlay/arch.json software/training/run_vitis_ai.sh
    ```
 
 ---
@@ -324,12 +422,12 @@ the DPU configuration, such as size, clock or URAM use.
 
 | Symptom | Likely cause and fix |
 | --- | --- |
-| Board: `fingerprint` or `DPU target` mismatch when loading the model | The model and overlay were built for different DPU configurations. Usually the script loaded the `pynq_dpu` package's bundled overlay because there was no `dpu.bit` in its folder. Put the three `overlay/dpu.*` files next to the script, or recompile with that overlay's `arch.json`. |
+| Board: `fingerprint` or `DPU target` mismatch when loading the model | The model and overlay were built for different DPU configurations. Usually the script loaded the `pynq_dpu` package's bundled overlay because there was no `dpu.bit` in its folder. Put the three `hardware/overlay/dpu.*` files next to the script, or recompile with that overlay's `arch.json`. |
 | Board: `model has N output channels, which does not match 15 classes` | `classes.txt` on the board does not match the model. Redeploy. |
 | Board: no detections at all | Try `--conf 0.1`. Check that `aieb_meta.json` was deployed with the new model (wrong anchors give poor boxes). |
 | `prepare_dataset.py`: class with no examples | Label more images containing that class; a class the model never sees cannot be detected. |
-| Training: `torch.cuda.is_available()` is `False` | The NVIDIA driver is missing or too old for the installed PyTorch. Install a CUDA build of torch < 2.6 from pytorch.org, then rerun `pip install -r training/requirements.txt`. |
-| `torch.load` error about `weights_only` | PyTorch 2.6 or newer was installed; keep torch < 2.6 as pinned in `training/requirements.txt`. |
+| Training: `torch.cuda.is_available()` is `False` | The NVIDIA driver is missing or too old for the installed PyTorch. Install a CUDA build of torch < 2.6 from pytorch.org, then rerun `pip install -r software/training/requirements.txt`. |
+| `torch.load` error about `weights_only` | PyTorch 2.6 or newer was installed; keep torch < 2.6 as pinned in `software/training/requirements.txt`. |
 | `run_vitis_ai.sh`: `docker: permission denied` | Add your user to the `docker` group and log in again, or use `VAI_MODE=native`. |
 | Quantiser errors in `quantise.py` | First run of this code: check that `--mode calib` completed before `--mode test`. Read the quantiser's message about unsupported operations; the model must contain only DPU-supported layers (LeakyReLU, not SiLU). |
 | `vai_c_xir`: operations assigned to CPU, or several subgraphs | Some layer is not supported by the DPU. The original model compiled to a single DPU subgraph, which is the target. |
@@ -347,7 +445,12 @@ Third-party material keeps its own licence:
 
 * `hardware/vitis/dpu_conf.vh` is derived from Xilinx DPU-PYNQ and is under
   the Apache License 2.0 (see the header in the file).
-* The DPU IP inside `overlay/dpu.bit` and `overlay/dpu.xclbin` is AMD/Xilinx
+* The DPU IP inside `hardware/overlay/dpu.bit` and `hardware/overlay/dpu.xclbin` is AMD/Xilinx
   IP under the AMD/Xilinx licence terms.
-* YOLOv5, which `training/setup_env.sh` downloads, is under the AGPL-3.0
-  licence. Models trained with it may be subject to that licence.
+* YOLOv5, which `software/training/setup_env.sh` downloads, is under the AGPL-3.0
+  licence. Models trained with it may be subject to that licence;
+  `software/training/patches/` holds changes to YOLOv5 and is under the same
+  licence.
+* PX4-Autopilot, which `simulation/px4/setup_px4.sh` downloads, is under the
+  BSD 3-Clause licence; `simulation/px4/px4_v1.15.4.patch` and the airframe
+  file are derived from it.

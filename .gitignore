@@ -1,12 +1,22 @@
 # generated
-dataset/
+datasets/aieb/split/
 hardware/build/
-training/yolov5/
-training/.venv/
-training/runs/
-training/quantize_result/
-training/compiled/
-kr260/results/
+paper/build/
+software/training/yolov5/
+software/training/.venv/
+software/training/runs/
+software/training/quantize_result/
+software/training/compiled/
+software/board/results/
+software/ros2_ws/build/
+software/ros2_ws/install/
+software/ros2_ws/log/
+simulation/px4/PX4-Autopilot/
+
+# flight logs written by QGroundControl / MAVLink tools
+*.tlog
+*.tlog.raw
+*.ulg
 __pycache__/
 *.pyc
 

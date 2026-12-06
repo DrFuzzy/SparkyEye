@@ -1,0 +1,21 @@
+<?xml version="1.0"?>
+<package format="3">
+  <name>aieb_yolo_inference</name>
+  <version>0.0.1</version>
+  <description>YOLOv5 CPU inference node for AI Electrician Brain</description>
+
+  <maintainer email="nmnsystems@cytanet.com.cy">Michalis Neofytou</maintainer>
+  <license>MIT</license>
+
+
+  <exec_depend>rclpy</exec_depend>
+  <exec_depend>sensor_msgs</exec_depend>
+  <exec_depend>vision_msgs</exec_depend>
+  <exec_depend>cv_bridge</exec_depend>
+  <exec_depend>python3-opencv</exec_depend>
+  <exec_depend>python3-numpy</exec_depend>
+
+  <export>
+    <build_type>ament_python</build_type>
+  </export>
+</package>

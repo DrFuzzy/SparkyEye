@@ -138,7 +138,7 @@ substance, which should be checked by the author.
   \item \textbf{Paths updated.} The project folder is now
         \fpath{SparkyEye} (it was
         \fpath{pynq-original-dpu-model\_new}). The model is in \fpath{models/}
-        and the test photographs are in \fpath{images/} (it was \fpath{IMAGES}).
+        and the test photographs are in \fpath{datasets/aieb/images/} (it was \fpath{IMAGES}).
   \item \textbf{Class list command.} The original ran
         \fpath{cd /root/jupyter\_notebooks/pynq-dpu} as the \fpath{ubuntu}
         user. That fails, because ordinary users cannot enter \fpath{/root}.
@@ -155,12 +155,12 @@ substance, which should be checked by the author.
   \item \textbf{Overlay (please check).} \fpath{aieb.xmodel} is compiled for a
         B512 DPU (\fpath{DPUCZDX8G\_ISA1\_B512}). The default DPU-PYNQ overlay
         for the KR260 is B4096 and will not run this model. Make sure the
-        script loads the B512 overlay supplied in \fpath{overlay/}
+        script loads the B512 overlay supplied in \fpath{hardware/overlay/}
         (\fpath{dpu.bit}, \fpath{dpu.hwh} and \fpath{dpu.xclbin}).
   \item \textbf{Library path.} \fpath{export LD\_LIBRARY\_PATH=/usr/lib}
         replaces any existing value instead of adding to it. It has been kept
         as in the original.
-  \item \textbf{Alternative to step 3.} \fpath{kr260/aieb\_detect\_images.py}
+  \item \textbf{Alternative to step 3.} \fpath{software/board/aieb\_detect\_images.py}
         in the project already detects objects in a folder of images, with
         the classes, resizing and B512 overlay handled. See
         \fpath{README.md}.

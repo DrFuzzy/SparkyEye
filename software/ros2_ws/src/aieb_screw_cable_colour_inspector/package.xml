@@ -1,0 +1,31 @@
+<?xml version="1.0"?>
+<package format="3">
+  <name>aieb_screw_cable_colour_inspector</name>
+  <version>1.0.0</version>
+  <description>
+    AIEB screw-referenced cable colour inspection using moving
+    bounding boxes and HSV colour detection.
+  </description>
+
+  <maintainer email="nmnsystems@cytanet.com.cy">Michalis Neofytou</maintainer>
+  <license>MIT</license>
+
+  <buildtool_depend>ament_cmake</buildtool_depend>
+
+  <depend>rclcpp</depend>
+  <depend>sensor_msgs</depend>
+  <depend>vision_msgs</depend>
+  <depend>std_msgs</depend>
+  <depend>cv_bridge</depend>
+  <depend>message_filters</depend>
+
+  <build_depend>libopencv-dev</build_depend>
+  <exec_depend>libopencv-dev</exec_depend>
+
+  <test_depend>ament_lint_auto</test_depend>
+  <test_depend>ament_lint_common</test_depend>
+
+  <export>
+    <build_type>ament_cmake</build_type>
+  </export>
+</package>

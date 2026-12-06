@@ -1,0 +1,25 @@
+# YOLOv5 data file for the letterboxed 640 x 640 copy of datasets/aieb (the inputs of
+# experiments/results/aieb_train_100ep). A relative path is resolved by YOLOv5 against
+# software/training/yolov5/, the clone made by software/training/setup_env.sh.
+path: ../../../datasets/aieb_640
+train: images/train
+val: images/val
+test: images/test
+
+nc: 15
+names:
+  0: brown_cable
+  1: blue_cable
+  2: earth_cable
+  3: back_box
+  4: double_socket
+  5: socket_cover
+  6: flat_screwdriver
+  7: phillips_screwdriver
+  8: wire_stripper
+  9: mounting_screw
+  10: terminal_screw
+  11: stripped_brown_cable
+  12: stripped_blue_cable
+  13: stripped_earth_cable
+  14: socket_rear

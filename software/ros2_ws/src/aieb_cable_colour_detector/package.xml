@@ -1,0 +1,23 @@
+<?xml version="1.0"?>
+<package format="3">
+  <name>aieb_cable_colour_detector</name>
+  <version>1.0.0</version>
+  <description>AIEB OpenCV cable colour detection and outside diameter measurement using Intel RealSense.</description>
+
+  <maintainer email="nmnsystems@cytanet.com.cy">Michalis Neofytou</maintainer>
+  <license>MIT</license>
+
+  <buildtool_depend>ament_cmake</buildtool_depend>
+
+  <depend>rclcpp</depend>
+  <depend>sensor_msgs</depend>
+  <depend>std_msgs</depend>
+  <depend>cv_bridge</depend>
+
+  <build_depend>libopencv-dev</build_depend>
+  <exec_depend>libopencv-dev</exec_depend>
+
+  <export>
+    <build_type>ament_cmake</build_type>
+  </export>
+</package>

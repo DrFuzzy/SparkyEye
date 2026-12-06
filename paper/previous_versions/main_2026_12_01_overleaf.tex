@@ -1,0 +1,663 @@
+\documentclass[a4paper,10pt,twocolumn,twoside]{article}
+
+% Use the official ISARC style file from the Overleaf template.
+\usepackage{ISARC}
+
+% Additional packages used by this manuscript.
+\usepackage{amsmath} % amssymb omitted: newtxmath (ISARC.sty) already provides its symbols
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{array}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,shapes.geometric}
+
+\begin{document}
+
+% Do not change this line: required by the ISARC template.
+\linespread{0.5}
+
+\title{FPGA-Accelerated Vision and Reasoning for Real-Time Electrical Socket Wiring Inspection in Construction Environments}
+
+\author{[Author Name]$^{1}$}
+
+\affiliation{
+$^1$[Department], [University or Organisation], [Country]
+}
+
+\email{
+[Author Email]
+}
+
+% Do not change the following three lines.
+\maketitle
+\thispagestyle{fancy}
+\pagestyle{fancy}
+
+\begin{abstract}
+**Abstract**
+
+**Abstract**
+
+Electrical installation inspection during construction relies substantially on manual visual examination, which can be time-consuming and subject to inconsistent interpretation. This paper presents the AI Electrician Brain (AIEB), an AI-based vision and reasoning framework for automated inspection of electrical socket wiring. The system integrates YOLOv5s object detection, RGB-D spatial measurement, object-quantity validation, terminal-centred cable-colour identification and rule-based electrical reasoning. YOLOv5s inference is deployed on the FPGA-based Deep Learning Processing Unit (DPU) of an AMD Kria KR260, while the ARM processor executes the remaining ROS 2 processing tasks, enabling embedded edge-AI operation. The framework evaluates terminal geometry using three-dimensional measurements and identifies visible conductor insulation colours relative to terminal positions. Wiring observations are compared against a configurable electrical knowledge base to identify mismatches or inconclusive conditions. The system is evaluated during actual installation of Legrand Belanko double sockets on an active construction site. Initial camera tests produced terminal-distance observations within configured geometric tolerances. The work demonstrates the integration of FPGA-accelerated AI, spatial perception and electrical reasoning for real-world construction-site inspection. AIEB is designed as a decision-support system and does not replace electrical safety testing or inspection by qualified personnel.
+\end{abstract}
+
+\begin{keywords}
+Construction automation, computer vision, electrical installation inspection, robotic inspection, object detection, RGB-D sensing, FPGA acceleration, edge AI, ROS 2, rule-based reasoning.
+\end{keywords}
+
+
+\section{Introduction}
+\label{sec:introduction}
+
+Electrical installation quality is essential for building safety and reliability. Manual inspection by qualified personnel is necessary but can be time-consuming and difficult to standardise.
+
+Computer vision and RGB-D sensing can support construction inspection through object detection and three-dimensional measurement. ROS~2 provides a modular framework for integrating these technologies \cite{redmon2016,macenski2022}.
+
+This paper presents the AI Electrician Brain (AIEB), a vision-based framework for inspecting selected features of electrical socket installations. The prototype combines object detection, spatial measurement, component counting, terminal geometry validation, cable-colour observation, and rule-based reasoning.
+
+The main contributions are:
+\begin{enumerate}
+    \item A modular ROS~2 architecture integrating vision, spatial sensing, and reasoning.
+    \item A moving-window method for observing cable insulation colour above terminal screws.
+    \item Three-dimensional validation of terminal screw positions.
+    \item Rule-based classification of wiring observations as passing, failing, or inconclusive.
+\end{enumerate}
+
+AIEB is limited to visual and geometric inspection. Cable-colour detection does not verify electrical continuity or physical conductor connectivity. The system is intended to support, not replace, qualified electrical inspection and testing.
+\section{Related Work}
+\label{sec:related}
+
+
+
+\section{System Architecture}
+\label{sec:architecture}
+
+\subsection{Overview}
+
+AIEB is implemented as a collection of ROS~2 packages. The architecture
+separates perception, spatial processing, validation, and reasoning.
+This modular design allows individual components to be tested
+independently and allows additional inspection functions to be added
+without redesigning the complete system.
+
+The principal processing sequence is:
+
+\begin{enumerate}
+    \item YOLO-based object inference identifies socket and terminal
+    screw candidates.
+    \item The class manager validates and organises the detection
+    hypotheses.
+    \item Spatial fusion combines detections with RealSense depth and
+    camera information.
+    \item The object-quantity validator checks the expected number
+    and types of detected objects.
+    \item Geometry and cable-colour inspection components produce
+    observations for subsequent validation.
+    \item The reasoning engine compares available observations with
+    configured knowledge-base rules.
+\end{enumerate}
+
+Figure~\ref{fig:architecture} summarises the principal data flow.
+The figure represents the logical system architecture; not every
+validation component is currently combined into one global decision
+node.
+
+\begin{figure*}[!t]
+\centering
+\begin{tikzpicture}[
+    node distance=0.55cm and 0.65cm,
+    block/.style={
+        draw, rounded corners, align=center,
+        minimum width=2.45cm, minimum height=0.85cm,
+        font=\small
+    },
+    smallblock/.style={
+        draw, rounded corners, align=center,
+        minimum width=2.35cm, minimum height=0.75cm,
+        font=\small
+    },
+    arrow/.style={-{Stealth[length=2mm]}, thick}
+]
+\node[block] (image) {RGB image\\YOLO inference};
+\node[block, right=of image] (class) {Class manager\\validated detections};
+\node[block, right=of class] (spatial) {Spatial fusion\\RGB-D information};
+\node[block, right=of spatial] (quantity) {Quantity validator\\object counts};
+
+\node[smallblock, below=1.0cm of spatial] (geometry)
+{Terminal geometry\\validation};
+\node[smallblock, below=1.0cm of class] (colour)
+{Moving-window cable\\colour inspector};
+\node[smallblock, below=1.0cm of quantity] (reason)
+{Reasoning engine\\knowledge base};
+
+\draw[arrow] (image) -- (class);
+\draw[arrow] (class) -- (spatial);
+\draw[arrow] (spatial) -- (quantity);
+\draw[arrow] (spatial) -- (geometry);
+\draw[arrow] (class) -- (colour);
+\draw[arrow] (quantity) -- (reason);
+\draw[arrow] (geometry) -- (reason);
+\draw[arrow] (colour) -- (reason);
+
+\node[align=center, font=\scriptsize, below=0.35cm of reason]
+{Validation findings and inspection observations};
+\end{tikzpicture}
+\caption{Logical architecture of the AIEB inspection framework.}
+\label{fig:architecture}
+\end{figure*}
+
+\subsection{Object detection and class management}
+
+The perception stage uses a YOLO-based detector to produce object
+hypotheses from the camera image. Each detection is represented by
+a bounding box, a class label, and a confidence value. For a detected
+object $i$, the bounding box is represented as
+
+\begin{equation}
+B_i=(x_i,y_i,w_i,h_i),
+\label{eq:bbox}
+\end{equation}
+
+where $(x_i,y_i)$ is the bounding-box centre and $w_i$ and $h_i$
+are its width and height in pixels. The associated class label and
+confidence are retained as detection metadata.
+
+The class manager organises the detector output and publishes
+validated detections for downstream processing. The spatial fusion
+component uses the corresponding depth and camera information to
+associate image detections with spatial measurements.
+
+\subsection{Spatial fusion and quantity validation}
+
+The spatial fusion component combines object detections with depth
+information from an Intel RealSense D435i camera. The resulting
+spatial objects are published for subsequent validation.
+
+For the target socket configuration, the object-quantity validator
+expects exactly one \texttt{socket\_rear} object and exactly three
+\texttt{terminal\_screw} objects. The expected total is therefore
+four objects. For each three-dimensional detection, the highest-scoring
+class hypothesis is used when determining the class to count.
+
+Let $n_s$ denote the number of detected rear socket objects and
+$n_t$ the number of terminal screws. The quantity condition is
+
+\begin{equation}
+V_Q =
+\begin{cases}
+1, & n_s=1 \land n_t=3 \land n_s+n_t=4,\\
+0, & \text{otherwise}.
+\end{cases}
+\label{eq:quantity}
+\end{equation}
+
+Unexpected object classes also cause rejection by the quantity
+validator. A valid spatial-object message is forwarded unchanged
+to the validated-object topic. An invalid message is rejected and
+a validation status is published.
+
+\section{Mathematical Formulation and Inspection Methods}
+\label{sec:methods}
+
+\subsection{Three-dimensional terminal geometry}
+
+The geometry validator evaluates the relative positions of terminal
+screws. Let the three-dimensional centre of terminal $i$ be
+
+\begin{equation}
+\mathbf{p}_i=(X_i,Y_i,Z_i).
+\end{equation}
+
+The Euclidean distance between terminals $i$ and $j$ is
+
+\begin{equation}
+d_{ij} =
+\sqrt{(X_i-X_j)^2+(Y_i-Y_j)^2+(Z_i-Z_j)^2}.
+\label{eq:distance}
+\end{equation}
+
+The terminal positions are obtained from the spatial detection
+bounding-box centres. The reference arrangement is defined for a
+fixed rear-view orientation: ST-01 is on the left, ST-02 is in the
+middle, and ST-03 is on the right.
+
+The installation-specific reference distances and acceptance
+intervals are shown in Table~\ref{tab:geometry}. These values are
+configuration parameters for the inspected socket arrangement;
+they should not be interpreted as universal electrical installation
+standards.
+
+\begin{table}[!t]
+\centering
+\caption{Terminal geometry reference values and tolerances.}
+\label{tab:geometry}
+\small
+\begin{tabular}{lccc}
+\toprule
+Pair & Reference & Tolerance & Accepted range\\
+ & (mm) & (mm) & (mm)\\
+\midrule
+ST-01--ST-02 & 15.0 & $\pm 4.0$ & 11--19\\
+ST-01--ST-03 & 40.0 & $\pm 3.0$ & 37--43\\
+ST-02--ST-03 & 30.0 & $\pm 3.0$ & 27--33\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+For each terminal pair, a geometric validation result is obtained
+by checking whether the measured distance lies within its configured
+interval:
+
+\begin{equation}
+V_{ij} =
+\begin{cases}
+1, & d_{ij}^{\min}\leq d_{ij}\leq d_{ij}^{\max},\\
+0, & \text{otherwise}.
+\end{cases}
+\label{eq:geometry_check}
+\end{equation}
+
+This check evaluates spatial consistency with the configured
+reference geometry. It does not independently establish that a
+terminal is electrically safe or correctly connected.
+
+\subsection{Terminal ordering}
+
+The cable-colour inspector receives two-dimensional detections
+for the socket and terminal screws. It identifies the socket
+bounding box and the three terminal screw detections contained
+within it. The screw detections are sorted by horizontal centre
+coordinate.
+
+For screw $i$, let $x_i$ denote its horizontal centre. The terminal
+ordering is determined by
+
+\begin{equation}
+x_{\mathrm{ST01}} < x_{\mathrm{ST02}} < x_{\mathrm{ST03}}.
+\label{eq:ordering}
+\end{equation}
+
+This left-to-right mapping assumes that the camera observes the
+socket in the defined rear-view orientation. A different camera
+view or rotated socket configuration would require a corresponding
+change to the terminal-mapping convention.
+
+\subsection{Moving-window cable-colour inspection}
+
+The cable-colour inspector searches for visible cable insulation
+in image regions above each terminal screw. The initial search
+window is based on the screw bounding box. The window retains
+the same width and height while moving upwards in fixed increments.
+
+Let the initial window position be $(x_i,y_i)$ and let $k$ be
+the search-step index. The vertical position at step $k$ is
+
+\begin{equation}
+y_{i,k}=y_i-5k,
+\label{eq:window}
+\end{equation}
+
+where the step size is five pixels. The maximum search distances
+are configured as 150 pixels for ST-01 and ST-02, and 250 pixels
+for ST-03.
+
+Figure~\ref{fig:search} illustrates the moving-window principle.
+The method examines image regions in the direction above the
+terminal screw; it does not trace the full cable path or prove
+physical cable-to-terminal connectivity.
+
+\begin{figure}[!t]
+\centering
+\begin{tikzpicture}[scale=0.82]
+    \draw[thick] (0,0) rectangle (3.4,1.3);
+    \node at (1.7,0.65) {\small Terminal screw};
+    \draw[thick,dashed] (0,1.65) rectangle (3.4,2.95);
+    \node at (1.7,2.3) {\small Search window};
+    \draw[-{Stealth[length=2mm]},thick] (1.7,1.45) -- (1.7,1.62);
+    \draw[-{Stealth[length=2mm]},thick] (1.7,3.15) -- (1.7,3.55);
+    \node[align=center] at (1.7,3.85) {\small Upward search\\[-1pt]\small in 5-pixel steps};
+\end{tikzpicture}
+\caption{Conceptual moving search window above a terminal screw.}
+\label{fig:search}
+\end{figure}
+
+\subsection{HSV colour segmentation}
+
+The image is converted from RGB to HSV colour space. Separate
+binary masks are generated for brown, blue, green, and yellow
+regions. The configured HSV intervals are listed in
+Table~\ref{tab:hsv}. The hue values follow the OpenCV HSV
+convention, in which hue is represented on the range 0--179.
+
+\begin{table}[!t]
+\centering
+\caption{Configured HSV intervals for cable-colour segmentation.}
+\label{tab:hsv}
+\small
+\begin{tabular}{lccc}
+\toprule
+Colour & H & S & V\\
+\midrule
+Brown & 5--25 & 70--255 & 20--200\\
+Blue & 90--135 & 70--255 & 30--255\\
+Green & 35--90 & 45--255 & 30--255\\
+Yellow & 20--35 & 70--255 & 40--255\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The green and yellow masks are combined to represent the
+green/yellow earth insulation category. Morphological opening
+with a $5\times5$ kernel is applied to reduce small isolated
+regions. For colour class $j$, the number of foreground pixels
+inside the search window is
+
+\begin{equation}
+N_j=\sum_{(u,v)\in W} M_j(u,v),
+\label{eq:pixels}
+\end{equation}
+
+where $M_j(u,v)$ is the binary mask value and $W$ is the search
+window. The coverage ratio is
+
+\begin{equation}
+C_j=\frac{N_j}{w_i h_i},
+\label{eq:coverage}
+\end{equation}
+
+where $w_i h_i$ is the search-window area for the configured
+same-size window. A colour candidate is accepted only when it
+contains at least 100 pixels and has a coverage ratio of at
+least 0.15:
+
+\begin{equation}
+N_j\geq100 \quad \land \quad C_j\geq0.15.
+\label{eq:threshold}
+\end{equation}
+
+Among the accepted candidates, the current implementation selects
+the class with the highest pixel count:
+
+\begin{equation}
+j^*=\arg\max_j N_j.
+\label{eq:argmax}
+\end{equation}
+
+If no class satisfies both thresholds, the observation is
+classified as \texttt{UNKNOWN}. The algorithm uses the configured
+thresholds and does not currently implement temporal fusion
+or a calibrated probabilistic confidence model.
+
+\subsection{Electrical knowledge base and reasoning}
+
+The reasoning engine compares terminal-colour observations
+against a configurable knowledge base. For the socket configuration
+used in this prototype, the expected mappings are:
+
+\begin{align}
+\mathrm{ST01} &\rightarrow \mathrm{BROWN},\\
+\mathrm{ST02} &\rightarrow \mathrm{BLUE},\\
+\mathrm{ST03} &\rightarrow \mathrm{GREEN\_YELLOW}.
+\end{align}
+
+These mappings represent the selected configuration and must be
+checked against the applicable wiring standard, equipment
+documentation, and installation requirements before use in
+another context.
+
+The reasoning component parses the terminal observation message
+and evaluates the reported terminal-colour pairs. A known mismatch
+produces an error finding and a wiring validation failure. If all
+three expected observations are present and correct, the wiring
+check passes. Missing, unknown, malformed, duplicate, or
+unexpected terminal observations produce an inconclusive result,
+unless a known mismatch has already been identified. In that case,
+the mismatch takes precedence and the result is failure.
+
+The decision logic for the wiring observation is therefore
+
+\begin{equation}
+R_W =
+\begin{cases}
+\mathrm{FAIL}, & \text{known colour mismatch},\\
+\mathrm{PASS}, & \text{all expected observations correct},\\
+\mathrm{INCONCLUSIVE}, & \text{otherwise}.
+\end{cases}
+\label{eq:reasoning}
+\end{equation}
+
+This reasoning is based on visual observations. It does not measure
+electrical continuity, voltage, polarity, insulation resistance,
+or the physical termination of a conductor.
+
+\section{Implementation}
+\label{sec:implementation}
+
+\subsection{Hardware and software}
+
+The prototype is implemented on Ubuntu using ROS~2 Humble and
+C++. An Intel RealSense D435i RGB-D camera supplies colour images
+and depth information. OpenCV is used for image conversion and
+colour segmentation, while the YOLO-based detector supplies
+object hypotheses.
+
+The implementation is divided into ROS~2 packages, including
+the object-quantity validator, cable-colour detector, screw-centred
+cable-colour inspector, correct-wiring validator, cable-position
+tracker, cable-position validator, and reasoning engine. The
+modular structure allows the individual processing nodes to be
+launched and tested separately.
+
+The principal topics used by the current pipeline are summarised
+in Table~\ref{tab:topics}.
+
+\begin{table}[!t]
+\centering
+\caption{Selected ROS~2 topics used by AIEB.}
+\label{tab:topics}
+\small
+\begin{tabularx}{\columnwidth}{>{\raggedright\arraybackslash}p{0.48\columnwidth}X}
+\toprule
+Topic & Purpose\\
+\midrule
+\texttt{/aieb/detections/validated} & Validated 2D detections\\
+\texttt{/aieb/spatial/objects} & Spatial object detections\\
+\texttt{/aieb/spatial/objects/validated} & Quantity-validated spatial objects\\
+\texttt{/aieb/cable/terminal\_colour\_observations} & Terminal-colour observations\\
+\texttt{/aieb/reasoning/findings} & Reasoning findings\\
+\texttt{/aieb/wiring/validation\_status} & Wiring validation status\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+The cable-colour inspector synchronises the camera image and
+validated two-dimensional detections using approximate-time
+message synchronisation. It identifies the socket and terminal
+screw regions, orders the screws from left to right, and performs
+the moving-window colour search. The resulting terminal
+observations are published as a text message containing the
+terminal identifiers and estimated insulation colours.
+
+\subsection{Cable-colour and wiring validation}
+
+The separate correct-wiring validator accepts terminal-colour
+observations in the format
+
+\begin{center}
+\small
+\texttt{ST01=BROWN;ST02=BLUE;ST03=GREEN\_YELLOW}
+\end{center}
+
+It compares the supplied values with the expected mapping and
+publishes a validation status and report. This component validates
+the supplied observations; it does not independently inspect
+the physical conductor connection.
+
+\section{Initial Observations}
+\label{sec:results}
+
+\subsection{Geometric observations}
+
+The configured terminal geometry was evaluated using sample
+spatial coordinates and live camera observations. For one sample
+coordinate set, the measured pairwise distances were 18.05 mm,
+31.26 mm, and 38.86 mm for ST-01--ST-02, ST-02--ST-03, and
+ST-01--ST-03, respectively. All three values fell within their
+configured acceptance intervals.
+
+During the reported live camera test, observed values were
+approximately 17.6--18.7 mm for ST-01--ST-02,
+31.1--32.1 mm for ST-02--ST-03, and 38.1--38.6 mm for
+ST-01--ST-03. These observations were also within the configured
+ranges.
+
+These results demonstrate that the current spatial measurements
+can be evaluated against the selected geometric tolerances.
+They do not constitute a statistical accuracy evaluation because
+a sufficiently large, independently measured test set has not
+yet been reported.
+
+\subsection{Colour and reasoning observations}
+
+The moving-window inspector has produced terminal-colour
+observation messages during camera testing. The observed outputs
+have included correct-looking assignments as well as changing
+assignments between frames and invalid socket-count messages.
+Examples of the observed variation include cases in which
+ST-01, ST-02, and ST-03 were assigned different colour labels
+across successive observations.
+
+This behaviour indicates that the colour inspector is operational,
+but also that frame-level observations should not be interpreted
+as a stable classification result without further evaluation.
+The current implementation does not apply temporal fusion.
+A systematic evaluation using labelled images and repeated
+acquisitions is required to calculate classification accuracy,
+precision, recall, and repeatability.
+
+The reasoning engine has been tested with the configured terminal
+mapping. Correct observations produce a pass result, while a
+known terminal-colour mismatch produces a failure result.
+Incomplete or unknown observations are treated as inconclusive
+unless a known mismatch is present.
+
+\subsection{Evaluation metrics required for further testing}
+
+A complete performance evaluation should include a labelled
+dataset and independent ground truth. At minimum, the following
+metrics should be measured:
+
+\begin{enumerate}
+    \item Object detection precision, recall, and mean average
+    precision for each detected component class.
+    \item Terminal-colour classification accuracy and a
+    per-class confusion matrix.
+    \item Geometric measurement error relative to independently
+    measured terminal positions.
+    \item Object-quantity validation success and rejection rates.
+    \item End-to-end processing latency and frame rate.
+    \item Repeatability under different lighting, camera angles,
+    and socket positions.
+\end{enumerate}
+
+No numerical values are reported for these metrics because
+a complete labelled evaluation dataset and corresponding
+measurements have not yet been established.
+
+\section{Discussion}
+\label{sec:discussion}
+
+The prototype demonstrates a modular approach to combining
+object detection, RGB-D spatial information, image-based cable
+colour observations, and rule-based reasoning for electrical
+installation inspection. The use of separate ROS~2 components
+supports independent testing and makes it possible to extend
+the system with additional inspection functions.
+
+The geometric validator provides a direct way to compare measured
+terminal positions with installation-specific reference values.
+Its reliability depends on correct object localisation, depth
+quality, camera calibration, and the suitability of the reference
+geometry. The configured tolerances should therefore be validated
+for each target component and camera arrangement.
+
+The moving-window colour inspector provides a local search
+strategy around each terminal. Its principal advantage is that
+the colour analysis is guided by detected screw locations rather
+than applied indiscriminately to the entire image. However, the
+assumption that a visible cable region above a screw belongs to
+that terminal may be incorrect where cables cross, overlap, or
+enter the socket from different directions. The method also
+remains sensitive to lighting and occlusion.
+
+A further limitation is the distinction between visual evidence
+and electrical verification. A camera may identify insulation
+colour, but it cannot establish electrical continuity or reliably
+determine the conductor cross-sectional area through intact
+insulation. Cable outside diameter and conductor cross-sectional
+area are different quantities and should not be treated as
+interchangeable.
+
+The reasoning engine improves the interpretation of incomplete
+observations by distinguishing failure from inconclusive evidence.
+This is important because an unavailable or uncertain observation
+should not automatically be interpreted as a correct installation.
+Nevertheless, the present reasoning rules are limited to the
+configured observations and knowledge-base entries. Further
+validation is required before the framework can be used for
+safety-critical decisions.
+
+\section{Limitations and Future Work}
+\label{sec:limitations}
+
+The current prototype has several limitations. First, the
+colour-inspection method relies on frame-level segmentation and
+does not yet use temporal evidence aggregation. Second, the
+moving search window does not trace a cable continuously from
+the terminal to its origin. Third, the visual method cannot
+verify electrical continuity, polarity, or insulation resistance.
+Fourth, the current geometric reference values are specific to
+the selected socket configuration. Finally, a comprehensive
+quantitative evaluation using a labelled dataset has not yet
+been completed.
+
+Future work will focus on collecting a labelled dataset under
+different lighting and camera conditions, evaluating the detector
+and colour inspector quantitatively, and investigating temporal
+fusion of repeated colour observations. Cable-path tracking and
+more robust association between cables and terminals will also
+be investigated. Additional inspection functions may include
+cable-position assessment, exposed-copper detection, damaged
+insulation detection, and the use of independently verified
+cable specifications. Deployment on an embedded AI platform
+such as the AMD Kria KR260 with an appropriate Vitis AI toolchain
+is a future development target rather than a capability claimed
+for the current prototype.
+
+\section{Conclusions}
+\label{sec:conclusion}
+
+This paper presented AIEB, a modular AI-based vision and
+reasoning framework for selected electrical installation
+inspection tasks. The current prototype combines YOLO-based
+object detection, RGB-D spatial fusion, object-quantity
+validation, terminal geometry checking, moving-window cable
+colour inspection, and knowledge-based wiring reasoning.
+
+Initial geometric observations were within the configured
+terminal-distance tolerances. The colour-inspection and
+reasoning components have been exercised through camera and
+message-level tests, although a complete quantitative
+performance evaluation remains outstanding. The framework
+distinguishes known wiring mismatches from incomplete or
+uncertain visual evidence and is intended to support, rather
+than replace, qualified electrical inspection and electrical
+testing.
+
+Future work will concentrate on quantitative validation,
+improved cable-to-terminal association, temporal colour
+analysis, and deployment on embedded robotic hardware.
+
+\bibliography{references}
+
+\end{document}

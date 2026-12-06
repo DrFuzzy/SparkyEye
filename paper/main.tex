@@ -1,0 +1,417 @@
+\documentclass[a4paper,10pt,twocolumn,twoside]{article}
+
+% Use the official ISARC style file from the Overleaf template.
+\usepackage{ISARC}
+
+% Additional packages used by this manuscript.
+\usepackage{amsmath} % amssymb omitted: newtxmath (ISARC.sty) already provides its symbols
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{array}
+\usepackage{xcolor}
+
+% Placeholder for results that are not yet available.
+\newcommand{\tbd}{\textcolor{red}{TBD}}
+
+% Avoid stretched vertical gaps between paragraphs in the two-column layout.
+\raggedbottom
+
+\begin{document}
+
+% Do not change this line: required by the ISARC template.
+\linespread{0.5}
+
+\title{SparkyEye: FPGA-Accelerated Vision and Reasoning for Real-Time Electrical Socket Wiring Inspection in Construction Environments}
+
+\author{Michalis Neofytou$^{1}$ and Kyriakos M. Deliparaschos$^{2}$}
+
+\affiliation{
+$^1$NMN Systems LTD, Limassol, Cyprus\\
+$^2$Electrical and Computer Engineering and Informatics Department, Cyprus University of Technology,\\ Limassol, Cyprus
+}
+
+\email{
+nmnsystems@cytanet.com.cy, k.deliparaschos@cut.ac.cy
+}
+
+% Do not change the following three lines.
+\maketitle
+\thispagestyle{fancy}
+\pagestyle{fancy}
+
+\begin{abstract}
+Electrical installations on construction sites are still inspected mainly by eye, which is slow and can be interpreted inconsistently. This paper presents SparkyEye, a vision and reasoning system that inspects the wiring of electrical sockets during installation. SparkyEye combines YOLOv5s object detection, RGB-D measurement, a check of the number of detected components, a terminal-centred search for cable insulation colours and a rule-based reasoning engine. The detector runs in INT8 on the Deep-learning Processor Unit (DPU) in the programmable logic of an AMD Kria KR260, and the Arm processor runs the other processing stages as ROS~2 nodes, so the complete system runs on one embedded board. The reasoning engine compares the observed terminal colours with a configurable knowledge base and reports each socket as passing, failing or inconclusive, so that missing or uncertain evidence is never reported as a pass. The system is evaluated during the installation of double sockets on an active construction site. Detection accuracy, colour classification accuracy, geometric error and on-board latency are \tbd{}. SparkyEye is a decision-support tool: it does not replace electrical testing or inspection by qualified personnel.
+\end{abstract}
+
+\begin{keywords}
+Construction automation; Electrical installation inspection; Computer vision; Object detection; RGB-D sensing; FPGA acceleration; Edge AI; ROS~2; Rule-based reasoning
+\end{keywords}
+
+
+\section{Introduction}
+\label{sec:introduction}
+
+The quality of an electrical installation is essential to the safety and reliability of a building. Wiring faults at sockets, such as a conductor connected to the wrong terminal, are hidden once the socket is closed and are found only by later testing, if at all. Inspection by qualified personnel remains necessary, but manual visual checks are time-consuming, hard to standardise and difficult to document for every socket on a large site.
+
+Computer vision is now widely studied in construction for progress monitoring, safety and quality inspection \cite{martinez2019,paneru2021}, and RGB-D cameras add metric three-dimensional (3D) measurement at low cost \cite{keselman2017}. Robot middleware such as ROS~2 makes it possible to compose these functions into modular systems \cite{macenski2022}. Two obstacles remain for wiring inspection on site. First, almost all vision-based inspection in construction concerns structural elements, materials or site safety; the internal wiring of electrical accessories has received little attention. Second, deep-learning detectors are usually run on a desktop GPU, which is impractical on a construction site, where a small, low-power device carried by an inspector or mounted on a robot is preferable.
+
+This paper presents SparkyEye (``sparky'' is British slang for an electrician), a system that inspects selected visual and geometric features of socket wiring and runs completely on an AMD Kria KR260 board. A YOLOv5s detector \cite{redmon2016,jocher2022yolov5} runs on the board's FPGA-based DPU, and the Arm processor runs RGB-D fusion, validation, cable-colour inspection and reasoning as ROS~2 nodes. The contributions are:
+\begin{enumerate}
+    \item an end-to-end inspection pipeline for socket wiring, built from independent ROS~2 nodes, that combines object detection, RGB-D measurement, component counting, terminal geometry, cable colour and rule-based reasoning;
+    \item the deployment of a DPU-compatible YOLOv5s detector in INT8 on the KR260, with the rest of the pipeline on the Arm cores of the same device, and the toolchain that produces it;
+    \item a terminal-centred, moving-window method for observing the insulation colour of the cable above each terminal screw, and a 3D check of the terminal positions;
+    \item a three-valued reasoning step that separates known wiring faults from insufficient evidence; and
+    \item an evaluation on an active construction site (results \tbd{}).
+\end{enumerate}
+
+SparkyEye is limited to visual and geometric inspection. Identifying an insulation colour does not verify electrical continuity, polarity or the physical termination of a conductor. The system is intended to support, not replace, qualified inspection and electrical testing.
+
+
+
+\section{Related Work}
+\label{sec:related}
+
+\subsection{Computer vision for construction inspection}
+
+Reviews of computer vision in construction show that research has concentrated on progress monitoring, safety monitoring and the inspection of structures and materials \cite{martinez2019,paneru2021,spencer2019}. Convolutional detectors locate workers, equipment and personal protective equipment on site in real time \cite{fang2018,nath2020}. Quality inspection has mostly addressed geometry: laser scanning and point clouds measure the dimensions of precast elements and as-built structures \cite{kim2014precast,wang2019pointcloud}, and automated inspection of precast components has been reviewed recently \cite{ma2023precast}. Construction automation more broadly is moving towards robots that carry such sensing on site \cite{bock2015}. Building services such as electrical installations are rarely addressed.
+
+\subsection{Vision-based inspection of electrical installations and wiring}
+
+Few studies inspect electrical installations in buildings. Ercan and Wang combined a YOLOv2 detector with corner detection to assess trainees' electrical wiring and trunking assemblies \cite{ercan2022}. Oliveira et al.\ used deep-learning detectors to monitor the construction of electric power substations by comparing detected components with the project design \cite{oliveira2021}. Closer to the present task, wiring inspection is well studied in manufacturing: YOLO-based systems inspect automotive wire-harness assemblies \cite{li2024harness} and detect connectors for robotic harness assembly \cite{wang2023connector}, and instance segmentation has been used to check that correctly coloured wires enter the right ports of a cable assembly \cite{ceylan2025}. These systems work in controlled factory conditions and with fixed fixtures. On a construction site, lighting, viewpoint and clutter vary, and the expected conductor colours follow installation standards such as IEC~60445 and BS~7671 \cite{iec60445,bs7671}. We are not aware of a system that combines detection, 3D terminal geometry and colour reasoning to inspect socket wiring on site.
+
+\subsection{Edge AI and FPGA acceleration for robotics}
+
+FPGAs run quantised neural networks with low latency and low power \cite{guo2019survey}, and integer-only quantisation makes 8-bit inference possible with little accuracy loss \cite{jacob2018}. FPGA system-on-chips are increasingly used in robots \cite{wan2021fpga}, and RobotCore integrates hardware acceleration into ROS~2 \cite{mayoral2022robotcore}. AMD's DPUCZDX8G is a configurable CNN processor for Zynq UltraScale+ devices, programmed through the Vitis AI toolchain \cite{amd_pg338,amd_ug1414}. It has been used for object detection on Zynq boards \cite{wang2021vitisai} and, on the KR260, for YOLO-based tracking on an unmanned aerial system \cite{dobrea2025uas}. To our knowledge, DPU-accelerated detection has not yet been applied to inspecting electrical installations in construction.
+
+\subsection{Rule-based compliance checking}
+
+Rule-based checking of building designs against codes is well established in construction informatics \cite{eastman2009}, and natural-language processing and logic reasoning have been combined to check regulatory compliance automatically \cite{zhang2017}. These methods work on design models. SparkyEye applies the same principle to visual evidence on site, with the additional requirement that incomplete or uncertain observations must be distinguished from compliance.
+
+
+\section{System Architecture}
+\label{sec:architecture}
+
+\subsection{Overview}
+
+SparkyEye is a set of ROS~2 packages that run on an AMD Kria KR260 Robotics Starter Kit \cite{amd_ug1092}, with an Intel RealSense D435i RGB-D camera connected over USB~3 (Figure~\ref{fig:architecture}). The KR260 is built around the K26 system-on-module, a Zynq UltraScale+ MPSoC that contains a quad-core Arm Cortex-A53 processing system (PS) and programmable logic (PL) sharing 4~GB of DDR4 memory. The detector runs on a DPU in the PL; every other stage runs on the PS under Ubuntu~22.04 and ROS~2 Humble. Perception, spatial processing, validation and reasoning are separate nodes, so each can be tested on its own and further inspection functions can be added without changing the others.
+
+\begin{figure*}[!t]
+\centering
+\includegraphics[width=\textwidth]{figures/system_architecture.pdf}
+\caption{Architecture of SparkyEye on the Kria KR260. The YOLOv5s detector runs on the DPU in the programmable logic (green); pre- and post-processing and the inspection pipeline run as ROS~2 nodes on the Arm cores (blue). The cable-colour inspector sends terminal-colour observations to the reasoning engine, which applies the knowledge base. The quantity and geometry validators currently publish their own status (dashed) and are not yet combined with the reasoning result.}
+\label{fig:architecture}
+\end{figure*}
+
+Each camera frame passes through the following stages:
+\begin{enumerate}
+    \item the RGB image is letterboxed to the detector input size and processed by YOLOv5s on the DPU; the Arm cores decode the output and apply non-maximum suppression (NMS);
+    \item the class manager validates and organises the detections;
+    \item spatial fusion combines the detections with the aligned depth image to obtain 3D positions;
+    \item the quantity validator checks the number and types of detected components;
+    \item the geometry validator checks the 3D distances between terminals, and the cable-colour inspector observes the insulation colour above each terminal; and
+    \item the reasoning engine compares the terminal-colour observations with the knowledge base and reports a finding.
+\end{enumerate}
+
+\subsection{Detector}
+
+The detector is YOLOv5s (Ultralytics v7.0) \cite{jocher2022yolov5} trained for 15 classes: the socket and its parts (\texttt{double\_socket}, \texttt{socket\_rear}, \texttt{socket\_cover}, \texttt{back\_box}, \texttt{terminal\_screw}, \texttt{mounting\_screw}), the brown, blue and earth conductors, with and without stripped insulation, and three tools (flat and Phillips screwdrivers and a wire stripper). The inspection pipeline uses the \texttt{socket\_rear} and \texttt{terminal\_screw} classes; the other classes support further inspection functions (Section~\ref{sec:discussion}). Each detection $i$ is a bounding box
+\begin{equation}
+B_i=(x_i,y_i,w_i,h_i),
+\label{eq:bbox}
+\end{equation}
+where $(x_i,y_i)$ is the box centre and $w_i$ and $h_i$ are its width and height in pixels, together with a class label and a confidence score.
+
+The DPU executes only supported operators, so two changes are made to the standard model. SiLU activations are replaced by LeakyReLU with slope $0.1015625$ (26/256), the slope the DPU implements, and the final sigmoid, anchor decoding and NMS are moved to the Arm cores. The network takes a $640\times640$ RGB input and produces three output maps of $80\times80$, $40\times40$ and $20\times20$ cells, each with $3\times(5+15)=60$ channels for three anchors.
+
+\subsection{Model development and deployment}
+
+Figure~\ref{fig:toolchain} shows how the deployed model is produced. Photographs taken during socket installation (339 images at $1280\times720$ pixels) are annotated in YOLO format and split into fixed training, validation and test sets of 237, 68 and 34 images; 200 training images are used for quantisation calibration. The detector is trained from COCO-pretrained weights \cite{lin2014coco}. The trained model is quantised to INT8 by post-training quantisation in Vitis AI~3.5 \cite{amd_ug1414,jacob2018} and compiled for the target DPU, with the aim of a single DPU subgraph so that no layer falls back to the CPU.
+
+\begin{figure}[!t]
+\centering
+\includegraphics[width=0.9\columnwidth]{figures/toolchain.pdf}
+\caption{Model development and deployment toolchain. Purple: steps run on a host PC; green: hardware build; blue: the KR260. The overlay's architecture description (\texttt{arch.json}) ensures that the compiled model matches the DPU configuration.}
+\label{fig:toolchain}
+\end{figure}
+
+The PL holds one DPUCZDX8G in the B512 configuration (input and output channel parallelism of 8, pixel parallelism of 4, i.e.\ up to 512 operations per clock cycle) \cite{amd_pg338}, clocked at 300~MHz with its DSP blocks at 600~MHz. The overlay is built as a Vivado extensible platform, linked with Vitis, and loaded at run time through PYNQ; the compiled model is executed through the Vitis AI runtime (VART) \cite{amd_ug1414}. A small DPU leaves most of the PL free for future accelerators, such as colour segmentation or depth processing.
+
+\subsection{Spatial fusion and quantity validation}
+
+Spatial fusion combines detections with the depth image of the RealSense D435i, aligned to the colour image. A pixel $(u,v)$ with depth $Z$ is back-projected into the camera frame with the pinhole model \cite{hartley2004}:
+\begin{equation}
+X=\frac{(u-c_x)Z}{f_x},\qquad Y=\frac{(v-c_y)Z}{f_y},
+\label{eq:deprojection}
+\end{equation}
+where $f_x$, $f_y$ and $(c_x,c_y)$ are the focal lengths and principal point of the colour camera. The resulting 3D objects are published for validation.
+
+For the target socket, the quantity validator expects exactly one \texttt{socket\_rear} and three \texttt{terminal\_screw} objects. For each 3D detection, the class with the highest score is counted. With $n_s$ rear sockets, $n_t$ terminal screws and $n_o$ objects of any other class, the quantity check is
+\begin{equation}
+V_Q =
+\begin{cases}
+1, & n_s=1 \land n_t=3 \land n_o=0,\\
+0, & \text{otherwise}.
+\end{cases}
+\label{eq:quantity}
+\end{equation}
+A valid message is forwarded unchanged to the validated-object topic; an invalid message is rejected and a validation status is published.
+
+
+\section{Inspection Methods}
+\label{sec:methods}
+
+\subsection{Terminal geometry}
+
+The geometry validator checks the relative positions of the terminal screws. With $\mathbf{p}_i=(X_i,Y_i,Z_i)$ the 3D centre of terminal $i$, obtained from the centre of its bounding box, the distance between terminals $i$ and $j$ is
+\begin{equation}
+d_{ij} = \lVert \mathbf{p}_i-\mathbf{p}_j \rVert_2 .
+\label{eq:distance}
+\end{equation}
+The terminals are named for a fixed rear view: ST-01 on the left, ST-02 in the middle and ST-03 on the right. Each pair is accepted if its distance lies in a configured interval:
+\begin{equation}
+V_{ij} =
+\begin{cases}
+1, & d_{ij}^{\min}\leq d_{ij}\leq d_{ij}^{\max},\\
+0, & \text{otherwise}.
+\end{cases}
+\label{eq:geometry_check}
+\end{equation}
+Table~\ref{tab:geometry} lists the reference distances and intervals for the inspected socket. They are configuration parameters for this socket, not values from an installation standard. The check tests consistency with the reference geometry; it does not establish that a terminal is correctly connected.
+
+\begin{table}[!t]
+\centering
+\caption{Terminal geometry: reference distances and acceptance intervals.}
+\label{tab:geometry}
+\small
+\begin{tabular}{lccc}
+\toprule
+Pair & Reference & Tolerance & Accepted range\\
+ & (mm) & (mm) & (mm)\\
+\midrule
+ST-01--ST-02 & 15.0 & $\pm 4.0$ & 11--19\\
+ST-01--ST-03 & 40.0 & $\pm 3.0$ & 37--43\\
+ST-02--ST-03 & 30.0 & $\pm 3.0$ & 27--33\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Terminal ordering}
+
+The cable-colour inspector receives the 2D detections, selects the socket bounding box and the three terminal screws inside it, and sorts the screws by the horizontal coordinate of their centres:
+\begin{equation}
+x_{\mathrm{ST01}} < x_{\mathrm{ST02}} < x_{\mathrm{ST03}}.
+\label{eq:ordering}
+\end{equation}
+This mapping assumes the defined rear view; another viewpoint or a rotated socket requires a different mapping.
+
+\subsection{Moving-window cable-colour inspection}
+
+The inspector looks for cable insulation above each terminal screw (Figure~\ref{fig:search}). The search window has the size of the screw's bounding box and moves upwards in steps of five pixels. For screw $i$ with initial window position $(x_i,y_i)$, the window at step $k$ is at
+\begin{equation}
+y_{i,k}=y_i-5k,\qquad k=0,1,\dots,\lfloor D_i/5\rfloor,
+\label{eq:window}
+\end{equation}
+where the maximum search distance $D_i$ is 150~pixels for ST-01 and ST-02 and 250~pixels for ST-03. The method examines the image region above each terminal; it does not trace the full cable or prove that the cable is connected to that terminal.
+
+\begin{figure}[!t]
+\centering
+\includegraphics[width=0.85\columnwidth]{figures/search_window.pdf}
+\caption{Moving-window search for cable insulation above each terminal screw (schematic). The window keeps the size of the screw's bounding box and moves upwards in 5-pixel steps, up to 150~pixels for ST-01 and ST-02 and 250~pixels for ST-03.}
+\label{fig:search}
+\end{figure}
+
+\subsection{HSV colour segmentation}
+
+The image is converted to HSV and binary masks are computed for brown, blue, green and yellow using the intervals in Table~\ref{tab:hsv} (OpenCV convention, hue 0--179) \cite{bradski2000}. The green and yellow masks are combined into one green/yellow earth class, and a morphological opening with a $5\times5$ kernel removes small isolated regions. For colour class $j$, the number of mask pixels inside the search window $W$ and the coverage ratio are
+\begin{equation}
+N_j=\sum_{(u,v)\in W} M_j(u,v),\qquad C_j=\frac{N_j}{w_i h_i},
+\label{eq:coverage}
+\end{equation}
+where $M_j(u,v)\in\{0,1\}$ is the mask and $w_i h_i$ the window area. A colour is a candidate if
+\begin{equation}
+N_j\geq100 \quad \land \quad C_j\geq0.15,
+\label{eq:threshold}
+\end{equation}
+and among the candidates the class with the most pixels is selected:
+\begin{equation}
+j^*=\arg\max_j N_j.
+\label{eq:argmax}
+\end{equation}
+% AUTHOR CHECK: does the search stop at the first window position with a candidate,
+% or are all window positions evaluated? State it here.
+If no class satisfies both thresholds, the terminal is reported as \texttt{UNKNOWN}. The thresholds are fixed; the current implementation has no temporal fusion and no calibrated confidence model.
+
+\begin{table}[!t]
+\centering
+\caption{HSV intervals for cable-colour segmentation (OpenCV convention).}
+\label{tab:hsv}
+\small
+\begin{tabular}{lccc}
+\toprule
+Colour & H & S & V\\
+\midrule
+Brown & 5--25 & 70--255 & 20--200\\
+Blue & 90--135 & 70--255 & 30--255\\
+Green & 35--90 & 45--255 & 30--255\\
+Yellow & 20--35 & 70--255 & 40--255\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Knowledge base and reasoning}
+
+The reasoning engine compares the terminal-colour observations with a configurable knowledge base. For the inspected socket, the expected mapping $E$ is
+\begin{equation}
+\begin{aligned}
+E(\mathrm{ST01}) &= \mathrm{BROWN}\ \text{(line)},\\
+E(\mathrm{ST02}) &= \mathrm{BLUE}\ \text{(neutral)},\\
+E(\mathrm{ST03}) &= \mathrm{GREEN\_YELLOW}\ \text{(earth)},
+\end{aligned}
+\end{equation}
+following the conductor colours of IEC~60445 and BS~7671 \cite{iec60445,bs7671}. The mapping is configuration and must be checked against the applicable standard and the accessory's documentation before use elsewhere.
+
+The engine parses the observation message, a list of terminal--colour pairs such as \texttt{ST01=BROWN;ST02=BLUE;ST03=GREEN\_YELLOW}. Let $O$ be this set of pairs, $T=\{\mathrm{ST01},\mathrm{ST02},\mathrm{ST03}\}$, and $O^{*}\subseteq O$ the pairs with a terminal in $T$ and a known colour (not \texttt{UNKNOWN}). The result is
+\begin{equation}
+R_W =
+\begin{cases}
+\mathrm{FAIL}, & \exists (t,c)\in O^{*}:\ c\neq E(t),\\
+\mathrm{PASS}, & O=\{(t,E(t)) \mid t\in T\},\\
+\mathrm{INCONCLUSIVE}, & \text{otherwise}.
+\end{cases}
+\label{eq:reasoning}
+\end{equation}
+A known mismatch therefore always produces a failure, even if other observations are missing. Missing, unknown, malformed, duplicate or unexpected observations without a known mismatch produce an inconclusive result, so that absent evidence is never reported as a pass. The reasoning uses visual observations only: it does not measure continuity, voltage, polarity or insulation resistance.
+
+\subsection{ROS~2 implementation}
+
+The nodes are written in C++ (inspection and reasoning) and Python (detection), and use OpenCV for image conversion and colour segmentation \cite{bradski2000}. Table~\ref{tab:topics} lists the main topics. The cable-colour inspector synchronises the camera image with the validated 2D detections using approximate-time message synchronisation, and publishes its terminal observations in the text format above. A separate wiring validator checks the same observations against the expected mapping and publishes a status and a report.
+% AUTHOR CHECK: confirm the language of each node and that all nodes run on the KR260.
+
+\begin{table}[!t]
+\centering
+\caption{Main ROS~2 topics of SparkyEye.}
+\label{tab:topics}
+\footnotesize
+\setlength{\tabcolsep}{3pt}
+\begin{tabularx}{\columnwidth}{@{}>{\raggedright\arraybackslash}p{0.66\columnwidth}X@{}}
+\toprule
+Topic & Content\\
+\midrule
+\texttt{/aieb/detections/validated} & 2D detections\\
+\texttt{/aieb/spatial/objects} & 3D objects\\
+\texttt{/aieb/spatial/objects/validated} & Checked 3D objects\\
+\texttt{/aieb/cable/\allowbreak terminal\_colour\_observations} & Terminal colours\\
+\texttt{/aieb/reasoning/findings} & Findings\\
+\texttt{/aieb/wiring/validation\_status} & Wiring status\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+
+\section{Evaluation}
+\label{sec:evaluation}
+
+\subsection{Experimental setup}
+
+SparkyEye was tested during the installation of Legrand Belanko double sockets on an active construction site, with the camera facing the rear of the socket in the reference orientation. The detector is evaluated on the validation split of Section~\ref{sec:architecture}; the inspection stages are evaluated on recorded sequences with ground truth from manual annotation and from terminal distances measured independently. The detector is compared in FP32 (PyTorch, host PC) and in INT8 on the DPU, and the on-board pipeline is compared with a CPU-only baseline on the same Arm cores. The data, scripts, model and DPU overlay needed to reproduce the detector results are openly available.\footnote{\url{https://github.com/DrFuzzy/SparkyEye}}
+% AUTHOR CHECK: number of sockets, sequences, lighting conditions and ground-truth method.
+
+The repeated measurements cover different lighting, viewing angles and socket positions.
+
+\subsection{Detection accuracy}
+
+Table~\ref{tab:detection} gives the detection accuracy before and after quantisation. Results: \tbd{}.
+
+\begin{table}[!t]
+\centering
+\caption{Detection accuracy on the validation set: FP32 model on the host PC and INT8 model on the DPU.}
+\label{tab:detection}
+\small
+\begin{tabular}{lcccc}
+\toprule
+ & \multicolumn{2}{c}{FP32} & \multicolumn{2}{c}{INT8 (DPU)}\\
+Class & AP$_{50}$ & AP$_{50:95}$ & AP$_{50}$ & AP$_{50:95}$\\
+\midrule
+\texttt{socket\_rear} & \tbd & \tbd & \tbd & \tbd\\
+\texttt{terminal\_screw} & \tbd & \tbd & \tbd & \tbd\\
+Cables (3 classes) & \tbd & \tbd & \tbd & \tbd\\
+All 15 classes & \tbd & \tbd & \tbd & \tbd\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Inspection accuracy}
+
+Table~\ref{tab:inspection} summarises the accuracy of the inspection stages. Each value is the mean $\bar{x}$ and sample standard deviation $s$ of $N$ repeated measurements $x_1,\dots,x_N$; each measurement is an independent inspection of a socket, with the camera repositioned in between. For the terminal distances, $x_k$ is the absolute difference between the distance measured by SparkyEye and the reference distance measured independently. Results: \tbd{}.
+% AUTHOR CHECK: number of measurements N, number of sockets, and how the camera is repositioned.
+
+\begin{table}[!t]
+\centering
+\caption{Accuracy of the inspection stages: mean $\pm$ standard deviation over $N$ repeated measurements.}
+\label{tab:inspection}
+\small
+\begin{tabularx}{\columnwidth}{Xcc}
+\toprule
+Measure & $N$ & $\bar{x}\pm s$\\
+\midrule
+Quantity validation: correct (\%) & \tbd & \tbd\\
+Distance error, ST-01--ST-02 (mm) & \tbd & \tbd\\
+Distance error, ST-02--ST-03 (mm) & \tbd & \tbd\\
+Distance error, ST-01--ST-03 (mm) & \tbd & \tbd\\
+Terminal colour: accuracy (\%) & \tbd & \tbd\\
+Reasoning: correct PASS / FAIL (\%) & \tbd & \tbd\\
+Reasoning: INCONCLUSIVE (\%) & \tbd & \tbd\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+As a preliminary check, the geometry validator was applied to live camera observations of one socket. The measured distances were 17.6--18.7~mm for ST-01--ST-02, 31.1--32.1~mm for ST-02--ST-03 and 38.1--38.6~mm for ST-01--ST-03, all within the intervals of Table~\ref{tab:geometry}. In the same tests, the colour inspector sometimes assigned different colours to a terminal in successive frames, which motivates the temporal fusion discussed in Section~\ref{sec:discussion}. These observations are not a statistical evaluation.
+
+\subsection{On-board performance}
+
+Table~\ref{tab:performance} gives the latency of each stage on the KR260. Results: \tbd{}.
+
+\begin{table}[!t]
+\centering
+\caption{Latency per frame on the KR260 (ms) and frame rate.}
+\label{tab:performance}
+\small
+\begin{tabular}{lcc}
+\toprule
+Stage & DPU & CPU only\\
+\midrule
+Pre-processing (Arm) & \tbd & \tbd\\
+YOLOv5s inference & \tbd & \tbd\\
+Post-processing, NMS (Arm) & \tbd & \tbd\\
+Fusion, validation, colour, reasoning & \tbd & \tbd\\
+\midrule
+End-to-end latency & \tbd & \tbd\\
+Frame rate (fps) & \tbd & \tbd\\
+Board power (W) & \tbd & \tbd\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+
+\section{Discussion and Limitations}
+\label{sec:discussion}
+
+\emph{Geometry.} The geometry validator compares measured terminal positions directly with reference values for the socket. Its reliability depends on localisation, depth quality and camera calibration, and the tolerances must be validated for each accessory and camera arrangement.
+
+\emph{Colour.} Guiding the colour analysis by the detected screw positions avoids segmenting the whole image. However, the assumption that the insulation visible above a screw belongs to that screw's conductor fails where cables cross, overlap or enter from another direction, and HSV thresholds are sensitive to lighting and occlusion. Frame-level decisions vary between frames; fusing observations over time and tracking the cable path from the terminal are the next steps.
+
+\emph{Visual evidence.} A camera can identify the insulation colour but cannot establish continuity or the tightness of a termination, nor the conductor cross-section through intact insulation. SparkyEye therefore complements, and does not replace, the inspection and testing required by BS~7671 \cite{bs7671}.
+
+\emph{Reasoning.} Distinguishing failure from inconclusive evidence matters, because an unavailable observation must not be read as a correct installation. The rules currently cover terminal colours only; the quantity and geometry results are published separately, and combining them in one decision is future work. The rules apply to one socket type and one viewpoint.
+
+Future work includes a larger labelled dataset under varied lighting and viewpoints, temporal fusion of colour observations, cable-path tracking, and new inspection functions that use the existing classes, such as detecting exposed copper (stripped conductors) and damaged insulation.
+
+
+\section{Conclusions}
+\label{sec:conclusion}
+
+This paper presented SparkyEye, a vision and reasoning system for inspecting the wiring of electrical sockets on construction sites. It combines YOLOv5s detection on the FPGA-based DPU of an AMD Kria KR260 with RGB-D fusion, component counting, terminal geometry, moving-window cable-colour inspection and three-valued reasoning, all running on the same board. The reasoning engine distinguishes known wiring faults from missing or uncertain evidence. Detection accuracy, inspection accuracy and on-board performance are \tbd{}. SparkyEye is intended to support, not replace, qualified inspection and electrical testing.
+
+\bibliography{references}
+
+\end{document}

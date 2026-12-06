@@ -1,0 +1,44 @@
+--- a/models/experimental.py
++++ b/models/experimental.py
+@@ -76,7 +76,7 @@
+ 
+     model = Ensemble()
+     for w in weights if isinstance(weights, list) else [weights]:
+-        ckpt = torch.load(attempt_download(w), map_location='cpu')  # load
++        ckpt = torch.load(attempt_download(w), map_location='cpu', weights_only=False)  # load
+         ckpt = (ckpt.get('ema') or ckpt['model']).to(device).float()  # FP32 model
+ 
+         # Model compatibility updates
+--- a/train.py
++++ b/train.py
+@@ -120,7 +120,7 @@
+     if pretrained:
+         with torch_distributed_zero_first(LOCAL_RANK):
+             weights = attempt_download(weights)  # download if not found locally
+-        ckpt = torch.load(weights, map_location='cpu')  # load checkpoint to CPU to avoid CUDA memory leak
++        ckpt = torch.load(weights, map_location='cpu', weights_only=False)  # load checkpoint to CPU to avoid CUDA memory leak
+         model = Model(cfg or ckpt['model'].yaml, ch=3, nc=nc, anchors=hyp.get('anchors')).to(device)  # create
+         exclude = ['anchor'] if (cfg or hyp.get('anchors')) and not resume else []  # exclude keys
+         csd = ckpt['model'].float().state_dict()  # checkpoint state_dict as FP32
+--- a/utils/general.py
++++ b/utils/general.py
+@@ -1001,7 +1001,7 @@
+ 
+ def strip_optimizer(f='best.pt', s=''):  # from utils.general import *; strip_optimizer()
+     # Strip optimizer from 'f' to finalize training, optionally save as 's'
+-    x = torch.load(f, map_location=torch.device('cpu'))
++    x = torch.load(f, map_location=torch.device('cpu'), weights_only=False)
+     if x.get('ema'):
+         x['model'] = x['ema']  # replace model with ema
+     for k in 'optimizer', 'best_fitness', 'ema', 'updates':  # keys
+--- a/utils/plots.py
++++ b/utils/plots.py
+@@ -88,7 +88,7 @@
+         if self.pil or not is_ascii(label):
+             self.draw.rectangle(box, width=self.lw, outline=color)  # box
+             if label:
+-                w, h = self.font.getsize(label)  # text width, height
++                bbox = self.font.getbbox(label); w, h = bbox[2] - bbox[0], bbox[3] - bbox[1]  # text width, height
+                 outside = box[1] - h >= 0  # label fits outside box
+                 self.draw.rectangle(
+                     (box[0], box[1] - h if outside else box[1], box[0] + w + 1,

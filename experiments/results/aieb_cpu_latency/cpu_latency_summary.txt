@@ -1,0 +1,17 @@
+CPU YOLOv5 latency benchmark
+Model: /home/mike/Vitis-AI/models/aieb/best.pt
+Images: 68
+Image size: 640
+Device: CPU
+CPU threads: 4
+Confidence threshold: 0.25
+IoU threshold: 0.45
+
+Pre-processing: mean=2.43 ms, median=2.41 ms, p95=2.65 ms
+YOLOv5 inference: mean=168.44 ms, median=166.17 ms, p95=178.37 ms
+Post-processing / NMS: mean=1.48 ms, median=1.46 ms, p95=1.63 ms
+Pipeline total: mean=172.35 ms, median=170.00 ms, p95=182.17 ms
+
+Mean pipeline throughput: 5.80 FPS
+
+Note: Offline image benchmark. Excludes ROS transport, cv_bridge conversion, RGB-D fusion, and AIEB reasoning. Validation images are already 640x640 letterboxed.
