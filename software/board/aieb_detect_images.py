@@ -24,6 +24,14 @@ import numpy as np
 DEFAULT_ANCHORS = [[10, 13, 16, 30, 33, 23], [30, 61, 62, 45, 59, 119], [116, 90, 156, 198, 373, 326]]
 DEFAULT_STRIDES = [8, 16, 32]
 IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png", ".bmp"}
+# Models known not to work, by MD5 of the .xmodel file.
+KNOWN_BAD_MODELS = {
+    "39d4b9c8db3dfd9f6e7f3631a689c28b":
+        "the original models/aieb.xmodel (28 Nov 2026): SiLU-trained weights run with LeakyReLU, "
+        "input calibrated to +-8 instead of 0..1. Its outputs are noise "
+        "(experiments/results/silu_vs_leakyrelu_2026_12_06, int8_saturation_2026_12_20). "
+        "Retrain with software/training/train.sh and requantise with run_vitis_ai.sh.",
+}
 
 
 # ------------------------------------------------------------------ helpers --
@@ -163,11 +171,20 @@ class AiebDpu:
 
     def print_tensors(self):
         print(f"input  {self.in_name}: {self.in_shape} {self.in_tensor_dtype} fix_point={self.in_fix} "
-              f"(value = int8 / 2^{self.in_fix})")
+              f"(value = int8 * {2.0 ** -self.in_fix:g})")
         for i in self.order:
             print(f"output {self.out_names[i]}: {self.out_shapes[i]} {self.out_tensor_dtypes[i]} "
-                  f"fix_point={self.out_fix[i]} (logit = int8 * 2^-{self.out_fix[i]})")
+                  f"fix_point={self.out_fix[i]} (logit = int8 * {2.0 ** -self.out_fix[i]:g})")
         print(f"buffers: {self.io}")
+        if self.in_fix < 5:
+            print(f"WARNING: input fix_point {self.in_fix} means the quantiser calibrated the input to "
+                  f"+-{128 * 2.0 ** -self.in_fix:g},\n         but this script feeds RGB in 0..1 (fix_point 6 or 7 "
+                  f"expected). The model was not calibrated\n         with real images preprocessed like this; "
+                  f"requantise with software/training/quantise.py.")
+        if min(self.out_fix) < 0:
+            print(f"WARNING: output fix_point {min(self.out_fix)} means head logits calibrated to "
+                  f"+-{128 * 2.0 ** -min(self.out_fix):g};\n         a trained YOLOv5 head stays within about "
+                  f"+-20 (fix_point 2 or more). The model or its calibration is broken.")
 
     def run(self, rgb, io=None):
         """rgb: HxWx3 uint8 image already letterboxed. Returns float logits, stride 8, 16, 32."""
@@ -250,6 +267,12 @@ def main():
         meta = json.loads(args.meta.read_text())
         anchors, strides = meta["anchors"], meta["strides"]
         print(f"anchors from {args.meta}")
+
+    import hashlib
+    digest = hashlib.md5(args.model.read_bytes()).hexdigest()
+    print(f"model {args.model} (MD5 {digest})")
+    if digest in KNOWN_BAD_MODELS:
+        print(f"WARNING: this model cannot detect correctly: {KNOWN_BAD_MODELS[digest]}")
 
     images = sorted(p for p in args.images.iterdir() if p.suffix.lower() in IMAGE_SUFFIXES)
     if not images:

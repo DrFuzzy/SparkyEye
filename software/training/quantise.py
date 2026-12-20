@@ -79,6 +79,10 @@ def main() -> None:
     ap.add_argument("--target", default=DEFAULT_TARGET)
     ap.add_argument("--reference", type=Path, default=REPO / "models/aieb_reference.npz",
                     help="where --mode test saves the simulated INT8 outputs for the board check")
+    ap.add_argument("--check-images", type=int, default=8,
+                    help="--mode test: calibration images used to compare INT8 with float (default 8)")
+    ap.add_argument("--allow-bad", action="store_true",
+                    help="--mode test: export even if the INT8 model fails the comparison with float")
     args = ap.parse_args()
 
     from pytorch_nndct.apis import torch_quantizer
@@ -89,7 +93,9 @@ def main() -> None:
         sys.exit(f"ERROR: {args.calib_list} is empty; run prepare_dataset.py first")
 
     model = build_model(args.weights, args.yolov5)
-    dummy = torch.randn(1, 3, INPUT_SIZE, INPUT_SIZE)
+    # Trace with a real, preprocessed image (RGB in 0..1), not random noise, so
+    # nothing in the quantiser can pick up a +-5 input range from the dummy.
+    dummy = preprocess(images[0])
     quantizer = torch_quantizer(args.mode, model, (dummy,), output_dir=str(args.output),
                                 device=torch.device("cpu"), target=args.target)
     qmodel = quantizer.quant_model
@@ -105,6 +111,54 @@ def main() -> None:
             outs = qmodel(preprocess(images[0]))  # test mode needs one forward pass, batch size 1
             quantizer.export_xmodel(output_dir=str(args.output), deploy_check=False)
             save_reference(outs, images[0], args.reference)
+            ok = check_against_float(qmodel, build_model(args.weights, args.yolov5), images[:args.check_images])
+            if not ok and not args.allow_bad:
+                sys.exit("ERROR: the quantised model does not match the float model (see above). "
+                         "Do not deploy it (compilation stops here). Use --allow-bad to continue anyway.")
+
+
+def head_stats(outs) -> dict:
+    """Objectness and box-logit statistics of the three raw head outputs (NCHW, 3 x (5 + nc) channels)."""
+    obj_cells, sat, total, peak = 0, 0, 0, 0.0
+    for o in outs:
+        b, c, h, w = o.shape
+        p = o.detach().float().view(b, 3, c // 3, h, w)
+        obj_cells += int((torch.sigmoid(p[:, :, 4]) > 0.25).sum())
+        sat += int((p[:, :, :4].abs() > 8).sum())
+        total += p[:, :, :4].numel()
+        peak = max(peak, float(o.abs().max()))
+    return {"obj": obj_cells, "sat": sat / max(total, 1), "peak": peak}
+
+
+def check_against_float(qmodel: nn.Module, fmodel: nn.Module, images: list) -> bool:
+    """Compare the quantised (simulated INT8) model with the float model on a few real images.
+
+    Catches a broken model before it reaches the board: float logits that are
+    already huge (weights that do not match the activation, e.g. SiLU-trained
+    weights run with LeakyReLU) or INT8 outputs that do not follow the float
+    ones (calibration or quantisation failure).
+    """
+    print(f"\n=== float vs simulated INT8, {len(images)} calibration images ===")
+    ok = True
+    for path in images:
+        x = preprocess(path)
+        f_out, q_out = fmodel(x), qmodel(x)
+        fs, qs = head_stats(f_out), head_stats(q_out)
+        corr = [float(np.corrcoef(f.flatten().numpy(), q.detach().flatten().numpy())[0, 1])
+                for f, q in zip(f_out, q_out)]
+        print(f"{path.name}: float  |logit| max {fs['peak']:7.1f}, saturated box logits {100 * fs['sat']:5.1f} %, "
+              f"objectness>0.25 cells {fs['obj']}")
+        print(f"{'':{len(path.name)}}  int8   |logit| max {qs['peak']:7.1f}, saturated box logits {100 * qs['sat']:5.1f} %, "
+              f"objectness>0.25 cells {qs['obj']}, correlation with float {', '.join(f'{c:.3f}' for c in corr)}")
+        if fs["sat"] > 0.10 or fs["peak"] > 100:
+            print("  FLOAT MODEL BROKEN: logits far too large; the weights do not match the network "
+                  "(train with software/training/train.sh, LeakyReLU)")
+            ok = False
+        if min(corr) < 0.9:
+            print("  INT8 MODEL BROKEN: quantised outputs do not follow the float model")
+            ok = False
+    print("float vs INT8 check:", "PASSED" if ok else "FAILED")
+    return ok
 
 
 def save_reference(outs, image: Path, path: Path) -> None:

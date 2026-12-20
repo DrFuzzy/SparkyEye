@@ -99,7 +99,65 @@ Also make sure the deployed model was trained with LeakyReLU
 substituted fails independently of this
 (`../silu_vs_leakyrelu_2026_12_06/`).
 
-## Tested
+## Board result, 20 December 2026 (evening): the model, not the scaling
+
+Michalis ran the updated script (`--diagnose`, output and `diagnose_raw.npz`
+received by email, not committed). The scaling now works: int8 and float
+buffers give the same picture. But the DPU outputs themselves are noise:
+
+| | Board (`models/aieb.xmodel`) | Trained YOLOv5 head |
+| --- | --- | --- |
+| Output fix_point | −1, −2, −2 (logits ±256, ±512) | 2 or more (±32) |
+| Values clipped at ±128 | 48–62 % | ≈ 0 |
+| Cells with objectness > 0.25 | 8645 / 1810 / 386 | tens |
+| Objectness logit > 0 | 36–44 % of cells, same distribution as x, w and class | a few cells |
+| Input fix_point | 4 (±8) | 6 or 7 for RGB in 0..1 |
+
+The tensor names and fix_points identify the model: it is the original
+`models/aieb.xmodel` (MD5 `39d4b9c8db3dfd9f6e7f3631a689c28b`, 28 Nov 2026),
+which `deploy.sh` copies. Its quantisation record
+(`../aieb_quantisation/quant_info.json`) has exactly these fix_points: input
+4, mid-network activations −1 and −2, head −1/−2/−2. It is the SiLU-trained
+network run with LeakyReLU (`../silu_vs_leakyrelu_2026_12_06/`), and its input
+was calibrated to ±8, not to the 0..1 images the board feeds it.
+
+On the PC, in float (no quantisation), the same weights give:
+
+| Model, 2 validation images | max logit | objectness > 0.25 cells |
+| --- | --- | --- |
+| SiLU, as trained | 21 | 52–55 |
+| SiLU → LeakyReLU (the deployed network) | 139–230 | 815–1032 |
+
+so the activations blow up before quantisation; INT8 with the wrong input
+calibration then clips everything. **No host-side change can fix this model.**
+It must be retrained with LeakyReLU and requantised:
+
+```bash
+software/training/setup_env.sh
+python software/training/prepare_dataset.py
+software/training/train.sh            # LeakyReLU model; GPU recommended
+software/training/run_vitis_ai.sh     # quantise + compile; now checks INT8 against float
+software/board/deploy.sh <kr260-ip>
+```
+
+Added after this result:
+
+* `aieb_detect_images.py` prints the model's MD5 and warns for the known-bad
+  model, for an input fix_point below 5 and for negative output fix_points.
+  `deploy.sh` warns when deploying the known-bad model.
+* `quantise.py` traces with a real calibration image instead of
+  `torch.randn`, and `--mode test` compares the simulated INT8 model with
+  the float model on 8 calibration images. It stops (so nothing is compiled)
+  if the float logits are already huge (weights that do not match the
+  activation) or INT8 does not follow float (correlation < 0.9). Checked on
+  the PC in float: the SiLU model passes (max logit 21), and the swapped
+  model fails.
+
+The XRT lines `Check failed: r == 0 cannot set read range! cu_index ...`
+appear on Kria-PYNQ when the DPU and softmax CUs are opened; the run
+continues and the DPU produces output, so they are not the cause here.
+
+## Tested (first fix)
 
 On a PC only, with a mock `pynq_dpu` runner (xint8 tensors, `fix_point` 3/4,
 outputs out of order) that either converts float buffers or returns raw INT8

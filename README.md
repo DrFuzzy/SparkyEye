@@ -82,6 +82,10 @@ Generated output is not tracked by git. It goes to `datasets/aieb/split/`,
   softmax kernel. It was built with Vivado 2023.1 for board `kr260_som:1.1`.
 * The model and the overlay match each other. The model will **not** run on
   the default DPU-PYNQ KR260 overlay, which is B4096.
+* **Warning: `models/aieb.xmodel` does not work on the board** (checked on the
+  KR260, 20 December 2026: its outputs are noise; see
+  `experiments/results/int8_saturation_2026_12_20/`). Retrain and requantise
+  before expecting detections.
 * **Warning: the deployed model was not trained with LeakyReLU.** The only
   trained checkpoint (`models/aieb_fp32.pt`, 100 epochs) uses SiLU, but the
   quantised and compiled model uses LeakyReLU (α = 0.1015625). The activation

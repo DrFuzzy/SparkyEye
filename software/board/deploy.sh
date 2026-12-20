@@ -28,6 +28,13 @@ esac
 for img in "${images[@]}"; do [[ -f "$img" ]] || { echo "ERROR: missing $img" >&2; exit 1; }; done
 echo ">> ${#images[@]} images ($split)"
 
+# MD5 of models known not to work (see KNOWN_BAD_MODELS in aieb_detect_images.py)
+if [[ "$(md5sum < "$repo/models/aieb.xmodel" | cut -d' ' -f1)" == 39d4b9c8db3dfd9f6e7f3631a689c28b ]]; then
+    echo "WARNING: models/aieb.xmodel is still the original model (SiLU weights run with LeakyReLU);" >&2
+    echo "         it cannot detect correctly. Retrain (software/training/train.sh) and requantise" >&2
+    echo "         (software/training/run_vitis_ai.sh) first; deploying it anyway." >&2
+fi
+
 files=(
     "$repo/hardware/overlay/dpu.bit" "$repo/hardware/overlay/dpu.hwh" "$repo/hardware/overlay/dpu.xclbin"
     "$repo/models/aieb.xmodel" "$repo/models/classes.txt"
