@@ -41,7 +41,7 @@ def letterbox(img, size, colour=114):
 
 
 def sigmoid(x):
-    return 1.0 / (1.0 + np.exp(-x))
+    return 1.0 / (1.0 + np.exp(-np.clip(x, -80.0, 80.0)))
 
 
 def decode(outputs, anchors, strides, nc, conf_thres):
@@ -94,22 +94,66 @@ def colour_for(cls):
 
 
 # --------------------------------------------------------------------- DPU --
+SATURATION_LOGIT = 8.0   # sigmoid(8) = 0.9997: a logit beyond this prints as a score of 1.00
+
+
+def saturation(outputs):
+    """Fraction of box logits (x, y, w, h: channels 0-3 of each anchor) beyond +-SATURATION_LOGIT.
+
+    A trained YOLOv5 head gives moderate box logits (sigmoid well inside 0..1).
+    If most of them are saturated, the DPU outputs were not dequantised
+    correctly (raw INT8 values used as logits, or scaled by 2^+fix_point
+    instead of 2^-fix_point): every score becomes 1.00 and every box is
+    0 or 4 x anchor in size. Objectness is left out: for background cells
+    it is legitimately very negative.
+    """
+    sat = total = 0
+    for out in outputs:
+        h, w, c = out.shape[1:]
+        p = out.reshape(h, w, 3, c // 3)[..., :4]
+        sat += int(np.count_nonzero(np.abs(p) > SATURATION_LOGIT))
+        total += p.size
+    return sat / max(total, 1)
+
+
+def describe(outputs, names=("stride 8", "stride 16", "stride 32")):
+    for name, out in zip(names, outputs):
+        h, w, c = out.shape[1:]
+        p = out.reshape(h, w, 3, c // 3)
+        obj = 1.0 / (1.0 + np.exp(-np.clip(p[..., 4], -80, 80)))
+        print(f"  {name:9s} {tuple(out.shape)}  logits min {out.min():8.3f} max {out.max():8.3f} "
+              f"mean {out.mean():7.3f} std {out.std():6.3f} | objectness > 0.25: {int((obj > 0.25).sum())}")
+    print(f"  saturated box logits (|x| > {SATURATION_LOGIT:g}): {100 * saturation(outputs):.1f} %")
+
+
 class AiebDpu:
-    def __init__(self, overlay_path, model_path):
+    """DPU runner wrapper.
+
+    io="int8" (default): int8 buffers, the input is scaled by 2^fix_point and
+    the outputs by 2^-fix_point here, explicitly, as in the Vitis AI 3.5 VART
+    samples. This does not depend on whether the Python VART binding converts
+    float buffers, which differs between runtime builds.
+    io="float": float32 buffers, as in the DPU-PYNQ notebooks; the runtime is
+    trusted to convert. Only for comparison (see --diagnose).
+    """
+
+    def __init__(self, overlay_path, model_path, io="int8"):
         from pynq_dpu import DpuOverlay  # only available on the board
 
         self.overlay = DpuOverlay(str(overlay_path))
         self.overlay.load_model(str(model_path))
         self.runner = self.overlay.runner
+        self.io = io
 
         in_t = self.runner.get_input_tensors()[0]
         out_ts = self.runner.get_output_tensors()
+        self.in_name, self.out_names = in_t.name, [t.name for t in out_ts]
+        self.in_tensor_dtype = str(in_t.dtype)
+        self.out_tensor_dtypes = [str(t.dtype) for t in out_ts]
         self.in_shape = tuple(in_t.dims)               # (1, 640, 640, 3)
-        self.in_scale = 2.0 ** in_t.get_attr("fix_point")
-        self.in_dtype = np.int8 if "int" in str(in_t.dtype) else np.float32
+        self.in_fix = in_t.get_attr("fix_point")
+        self.out_fix = [t.get_attr("fix_point") for t in out_ts]
         self.out_shapes = [tuple(t.dims) for t in out_ts]
-        self.out_scales = [2.0 ** -t.get_attr("fix_point") for t in out_ts]
-        self.out_dtypes = [np.int8 if "int" in str(t.dtype) else np.float32 for t in out_ts]
         # largest feature map first -> stride 8, 16, 32
         self.order = sorted(range(len(out_ts)), key=lambda i: -self.out_shapes[i][1])
 
@@ -117,16 +161,65 @@ class AiebDpu:
     def input_size(self):
         return self.in_shape[1]
 
-    def run(self, rgb):
+    def print_tensors(self):
+        print(f"input  {self.in_name}: {self.in_shape} {self.in_tensor_dtype} fix_point={self.in_fix} "
+              f"(value = int8 / 2^{self.in_fix})")
+        for i in self.order:
+            print(f"output {self.out_names[i]}: {self.out_shapes[i]} {self.out_tensor_dtypes[i]} "
+                  f"fix_point={self.out_fix[i]} (logit = int8 * 2^-{self.out_fix[i]})")
+        print(f"buffers: {self.io}")
+
+    def run(self, rgb, io=None):
+        """rgb: HxWx3 uint8 image already letterboxed. Returns float logits, stride 8, 16, 32."""
+        io = io or self.io
         x = rgb.astype(np.float32) / 255.0
-        if self.in_dtype == np.int8:
-            x = np.clip(np.round(x * self.in_scale), -128, 127)
-        inputs = [np.ascontiguousarray(x.reshape(self.in_shape), dtype=self.in_dtype)]
-        outputs = [np.empty(s, dtype=d, order="C") for s, d in zip(self.out_shapes, self.out_dtypes)]
+        if io == "int8":
+            inputs = [np.ascontiguousarray(
+                np.clip(np.round(x * 2.0 ** self.in_fix), -128, 127).reshape(self.in_shape), dtype=np.int8)]
+            outputs = [np.empty(s, dtype=np.int8, order="C") for s in self.out_shapes]
+        else:
+            inputs = [np.ascontiguousarray(x.reshape(self.in_shape), dtype=np.float32)]
+            outputs = [np.empty(s, dtype=np.float32, order="C") for s in self.out_shapes]
         job = self.runner.execute_async(inputs, outputs)
         self.runner.wait(job)
-        return [outputs[i].astype(np.float32) * (self.out_scales[i] if self.out_dtypes[i] == np.int8 else 1.0)
-                for i in self.order]
+        if io == "int8":
+            return [outputs[i].astype(np.float32) * 2.0 ** -self.out_fix[i] for i in self.order]
+        return [outputs[i] for i in self.order]
+
+
+def diagnose(dpu, rgb, out_dir, reference=None):
+    """Run one image with both buffer types, print statistics and save the raw logits."""
+    print("\n=== INT8 diagnosis ===")
+    results = {}
+    for io in ("int8", "float"):
+        print(f"\n[{io} buffers]")
+        try:
+            results[io] = dpu.run(rgb, io=io)
+            describe(results[io])
+        except Exception as exc:  # a runtime may reject one buffer type
+            print(f"  failed: {exc}")
+    if "int8" in results and "float" in results:
+        for k, (a, b) in enumerate(zip(results["int8"], results["float"])):
+            print(f"  int8 vs float buffers, output {k}: max |diff| {np.abs(a - b).max():.4f}")
+    if reference is not None:
+        ref = np.load(reference)
+        print(f"\n[compared with the quantiser's simulated INT8 outputs, {reference}]")
+        print(f"  reference image: {ref['image']}")
+        for io, outs in results.items():
+            for k, out in enumerate(outs):
+                r = ref[f"out{k}"]
+                if r.shape != out.shape:
+                    print(f"  {io} output {k}: shape {out.shape} != reference {r.shape}")
+                    continue
+                corr = np.corrcoef(r.ravel(), out.ravel())[0, 1]
+                print(f"  {io} output {k}: max |diff| {np.abs(r - out).max():.4f}, correlation {corr:.4f}")
+    out_dir.mkdir(parents=True, exist_ok=True)
+    raw = out_dir / "diagnose_raw.npz"
+    np.savez_compressed(raw, **{f"{io}_out{k}": o for io, outs in results.items() for k, o in enumerate(outs)},
+                        in_fix=dpu.in_fix, out_fix=np.asarray([dpu.out_fix[i] for i in dpu.order]))
+    print(f"\nraw logits saved to {raw}")
+    print("Healthy: saturated logits well below 10 %, a few hundred cells with objectness > 0.25 at most,\n"
+          "and (with --reference) correlation close to 1. Send this output and the .npz back if not.")
 
 
 # -------------------------------------------------------------------- main --
@@ -143,6 +236,12 @@ def main():
     ap.add_argument("--conf", type=float, default=0.25)
     ap.add_argument("--iou", type=float, default=0.45)
     ap.add_argument("--save-labels", action="store_true", help="also write YOLO-format .txt labels")
+    ap.add_argument("--io", choices=("int8", "float"), default="int8",
+                    help="DPU buffer type: int8 with explicit fix_point scaling (default) or float32")
+    ap.add_argument("--diagnose", action="store_true",
+                    help="check the INT8 input/output scaling on the first image (or --reference's image) and exit")
+    ap.add_argument("--reference", type=Path, default=here / "aieb_reference.npz",
+                    help="simulated INT8 outputs written by software/training/quantise.py --mode test (optional)")
     args = ap.parse_args()
 
     names = [n.strip() for n in args.classes.read_text().splitlines() if n.strip()]
@@ -156,18 +255,36 @@ def main():
     if not images:
         raise SystemExit(f"no images found in {args.images}")
 
-    dpu = AiebDpu(args.overlay, args.model)
+    dpu = AiebDpu(args.overlay, args.model, io=args.io)
+    dpu.print_tensors()
     size = dpu.input_size
     channels = dpu.out_shapes[dpu.order[0]][-1]
     if channels != len(anchors[0]) // 2 * (5 + len(names)):
         raise SystemExit(f"model has {channels} output channels, which does not match "
                          f"{len(names)} classes in {args.classes}")
 
+    if args.diagnose:
+        reference = args.reference if args.reference.exists() else None
+        path = images[0]
+        if reference is not None:
+            ref_name = str(np.load(reference)["image"])
+            match = [p for p in images if p.name == Path(ref_name).name]
+            if match:
+                path = match[0]
+            else:
+                print(f"reference image {ref_name} is not in {args.images}; not comparing with the reference")
+                reference = None
+        print(f"diagnosis image: {path}")
+        padded, _, _ = letterbox(cv2.imread(str(path)), size)
+        diagnose(dpu, cv2.cvtColor(padded, cv2.COLOR_BGR2RGB), args.output, reference)
+        return
+
     args.output.mkdir(parents=True, exist_ok=True)
     if args.save_labels:
         (args.output / "labels").mkdir(exist_ok=True)
 
     total_dpu = 0.0
+    warned = False
     for path in images:
         bgr = cv2.imread(str(path))
         if bgr is None:
@@ -180,6 +297,11 @@ def main():
         t0 = time.perf_counter()
         outputs = dpu.run(rgb)
         total_dpu += time.perf_counter() - t0
+        sat = saturation(outputs)
+        if sat > 0.10 and not warned:
+            warned = True
+            print(f"WARNING: {100 * sat:.0f} % of the box logits are saturated. The DPU outputs\n"
+                  f"         are not being dequantised correctly; run with --diagnose and send the output.")
 
         boxes, scores, classes = decode(outputs, anchors, strides, len(names), args.conf)
         keep = nms(boxes, scores, classes, args.iou)

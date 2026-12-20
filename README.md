@@ -25,7 +25,7 @@ but have **never been run**, so expect to debug them on first use.
 | Stage | Script(s) | Status |
 | --- | --- | --- |
 | Existing model + overlay on the board | `models/aieb.xmodel`, `hardware/overlay/` | Working (used to produce the original guide) |
-| Board detection script | `software/board/aieb_detect_images.py` | Pre/post-processing maths tested on a PC with synthetic data; **not yet run on the board** |
+| Board detection script | `software/board/aieb_detect_images.py` | Pre/post-processing maths and INT8 scaling (`--diagnose`) tested on a PC with a mock DPU runner; **not yet run on the board** |
 | Deploy to board | `software/board/deploy.sh` | **Not yet run** |
 | Dataset | `datasets/aieb/` | **Labelled**: 339 images, 15 classes, fixed split 237 / 68 / 34 (train / val / test) |
 | Label import and dataset split | `software/training/import_labels.py`, `software/training/prepare_dataset.py` | Tested (all 339 labels validate) |
@@ -192,6 +192,20 @@ against.
    current model go to `results/labels/`. Copy those back to the PC; they are
    a head start for labelling. The script letterboxes each image to
    640 × 640 itself, so images need no resizing beforehand.
+
+   If every detection has score 1.00 and the boxes cover the whole frame,
+   the INT8 outputs are not being dequantised; see
+   [`experiments/results/int8_saturation_2026_12_20/`](experiments/results/int8_saturation_2026_12_20/README.md).
+   Check the scaling with
+
+   ```bash
+   python3 aieb_detect_images.py --images images --output results --diagnose
+   ```
+
+   which prints each tensor's `fix_point`, runs one image with int8 and with
+   float32 buffers and, if `aieb_reference.npz` (written by
+   `quantise.py --mode test` and copied by `deploy.sh`) is present, compares
+   the DPU outputs with the quantiser's simulated INT8 outputs.
 
 ### Step 1: labels and dataset split
 

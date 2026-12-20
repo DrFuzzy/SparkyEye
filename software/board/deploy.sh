@@ -34,6 +34,7 @@ files=(
     "$repo/software/board/aieb_detect_images.py"
 )
 [[ -f "$repo/models/aieb_meta.json" ]] && files+=("$repo/models/aieb_meta.json")
+[[ -f "$repo/models/aieb_reference.npz" ]] && files+=("$repo/models/aieb_reference.npz")
 
 ssh "$user@$host" "rm -rf ~/$stage && mkdir -p ~/$stage/images"
 scp "${files[@]}" "$user@$host:~/$stage/"

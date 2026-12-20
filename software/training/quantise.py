@@ -77,6 +77,8 @@ def main() -> None:
     ap.add_argument("--calib-list", type=Path, default=REPO / "datasets/aieb/split/calib.txt")
     ap.add_argument("--output", type=Path, default=HERE / "quantize_result")
     ap.add_argument("--target", default=DEFAULT_TARGET)
+    ap.add_argument("--reference", type=Path, default=REPO / "models/aieb_reference.npz",
+                    help="where --mode test saves the simulated INT8 outputs for the board check")
     args = ap.parse_args()
 
     from pytorch_nndct.apis import torch_quantizer
@@ -100,8 +102,24 @@ def main() -> None:
                     print(f"calibrated {n}/{len(images)}")
             quantizer.export_quant_config()
         else:
-            qmodel(preprocess(images[0]))  # test mode needs one forward pass, batch size 1
+            outs = qmodel(preprocess(images[0]))  # test mode needs one forward pass, batch size 1
             quantizer.export_xmodel(output_dir=str(args.output), deploy_check=False)
+            save_reference(outs, images[0], args.reference)
+
+
+def save_reference(outs, image: Path, path: Path) -> None:
+    """Save the simulated INT8 head outputs for one image (NHWC, stride 8, 16, 32).
+
+    software/board/aieb_detect_images.py --diagnose runs the same image on the
+    DPU and compares: the two should agree closely. A large difference points
+    at the board side (buffer type, fix_point scaling, preprocessing), not at
+    the model.
+    """
+    arrays = sorted((o.detach().cpu().permute(0, 2, 3, 1).contiguous().numpy() for o in outs),
+                    key=lambda a: -a.shape[1])
+    path.parent.mkdir(parents=True, exist_ok=True)
+    np.savez_compressed(path, image=image.name, **{f"out{k}": a for k, a in enumerate(arrays)})
+    print(f"simulated INT8 outputs for {image.name} -> {path}")
 
 
 if __name__ == "__main__":

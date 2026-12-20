@@ -23,3 +23,6 @@ __pycache__/
 # editor / office lock files
 .~lock.*#
 *.swp
+
+# correspondence (private: names, addresses)
+docs/colleague_email_int8_kr260/
