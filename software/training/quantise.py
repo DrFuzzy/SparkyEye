@@ -22,7 +22,7 @@ import torch.nn as nn
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
 INPUT_SIZE = 640
-DEFAULT_TARGET = "DPUCZDX8G_ISA1_B512_0101000016010200"  # from the original aieb.xmodel
+DEFAULT_TARGET = "DPUCZDX8G_ISA1_B512_0101000016010200"  # from the original aieb.xmodel (optional, --target)
 
 
 class RawDetect(nn.Module):
@@ -76,7 +76,10 @@ def main() -> None:
     ap.add_argument("--yolov5", type=Path, default=HERE / "yolov5")
     ap.add_argument("--calib-list", type=Path, default=REPO / "datasets/aieb/split/calib.txt")
     ap.add_argument("--output", type=Path, default=HERE / "quantize_result")
-    ap.add_argument("--target", default=DEFAULT_TARGET)
+    ap.add_argument("--target", default=None,
+                    help=f"DPU target name for target-aware quantisation, e.g. {DEFAULT_TARGET}. "
+                         "Off by default: some Vitis AI 3.5 installations reject this custom B512 name. "
+                         "The DPU itself is selected at compilation, by the fingerprint in the arch file (arch_b4096.json or arch_b512.json).")
     ap.add_argument("--reference", type=Path, default=REPO / "models/aieb_reference.npz",
                     help="where --mode test saves the simulated INT8 outputs for the board check")
     ap.add_argument("--check-images", type=int, default=8,
@@ -96,8 +99,9 @@ def main() -> None:
     # Trace with a real, preprocessed image (RGB in 0..1), not random noise, so
     # nothing in the quantiser can pick up a +-5 input range from the dummy.
     dummy = preprocess(images[0])
+    kwargs = {"target": args.target} if args.target else {}
     quantizer = torch_quantizer(args.mode, model, (dummy,), output_dir=str(args.output),
-                                device=torch.device("cpu"), target=args.target)
+                                device=torch.device("cpu"), **kwargs)
     qmodel = quantizer.quant_model
 
     with torch.no_grad():

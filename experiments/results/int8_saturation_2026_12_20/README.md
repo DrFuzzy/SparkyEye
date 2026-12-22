@@ -101,6 +101,12 @@ substituted fails independently of this
 
 ## Board result, 20 December 2026 (evening): the model, not the scaling
 
+> **Update 22 December 2026:** the overlay is broken too. Its DPU DSP clock is
+> 400 MHz instead of 600 MHz, so the DPU returns noise for any model. The
+> int8/float differences below (510, 1020: the whole range) were the DPU
+> giving different results for the same image. See
+> `../dpu_clock_2026_12_22/`. The model analysis below still holds.
+
 Michalis ran the updated script (`--diagnose`, output and `diagnose_raw.npz`
 received by email, not committed). The scaling now works: int8 and float
 buffers give the same picture. But the DPU outputs themselves are noise:

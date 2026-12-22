@@ -6,7 +6,9 @@
 # softmax kernels into this platform to produce dpu.bit / dpu.hwh / dpu.xclbin
 # for PYNQ-DPU. See hardware/vitis/build_overlay.sh.
 #
-# Clocks offered to Vitis (matching the original overlay):
+# Clocks offered to Vitis (only 300 and 600 MHz for the DPU, so v++ cannot pair
+# aclk with anything but 2 x aclk; the original overlay's platform also offered
+# 150/200/400 MHz and its DPU ended up with ap_clk_2 = 400 MHz, which is wrong):
 #   id 0 : 100 MHz  (control / low speed)
 #   id 1 : 300 MHz  (DPU aclk, softmax ap_clk)       <- default
 #   id 2 : 600 MHz  (DPU ap_clk_2, DSP double-rate clock)

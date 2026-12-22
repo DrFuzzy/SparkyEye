@@ -24,22 +24,23 @@ but have **never been run**, so expect to debug them on first use.
 
 | Stage | Script(s) | Status |
 | --- | --- | --- |
-| Existing model + overlay on the board | `models/aieb.xmodel`, `hardware/overlay/` | Working (used to produce the original guide) |
-| Board detection script | `software/board/aieb_detect_images.py` | Pre/post-processing maths and INT8 scaling (`--diagnose`) tested on a PC with a mock DPU runner; **not yet run on the board** |
-| Deploy to board | `software/board/deploy.sh` | **Not yet run** |
+| Existing model + overlay on the board | `models/aieb.xmodel`, `hardware/overlay/` | **Broken, both of them** (checked on the KR260, 20–22 Dec 2026): the model has SiLU weights run with LeakyReLU, and the overlay's DPU DSP clock is 400 MHz instead of 600 MHz, so the DPU returns garbage for any model. See [the facts below](#facts-about-the-existing-model-and-overlay) |
+| DPU-PYNQ KR260 overlay (B4096, installed with `pynq_dpu`) | `software/training/arch_b4096.json` | **Default target since 22 Dec 2026**; not yet run with an AIEB model |
+| Board detection script | `software/board/aieb_detect_images.py` | Run on the KR260 (`--diagnose`, 20 and 22 Dec 2026): INT8 scaling correct; overlay clock check and determinism test added |
+| Deploy to board | `software/board/deploy.sh` | Run on the KR260 |
 | Dataset | `datasets/aieb/` | **Labelled**: 339 images, 15 classes, fixed split 237 / 68 / 34 (train / val / test) |
 | Label import and dataset split | `software/training/import_labels.py`, `software/training/prepare_dataset.py` | Tested (all 339 labels validate) |
 | FP32 training (SiLU, earlier run) | `models/aieb_fp32.pt` | Done: 100 epochs, val mAP@0.5 = 0.899, mAP@0.5:0.95 = 0.666 (`experiments/results/aieb_train_100ep/`) |
-| Training with LeakyReLU | `software/training/setup_env.sh`, `software/training/train.sh` | **Not yet run**; needed for the DPU, see [the warning below](#facts-about-the-existing-model-and-overlay) |
+| Training with LeakyReLU | `software/training/setup_env.sh`, `software/training/train.sh` | Pipeline run once (2 epochs on a laptop CPU, mAP@0.5 0.05, 22 Dec 2026); **the full 150-epoch run is still to do** |
+| Quantisation and compilation | `software/training/run_vitis_ai.sh`, `software/training/quantise.py` | Run (Vitis AI 3.5, 22 Dec 2026): calibration healthy (input fix_point 7, head 3/4/4); needed `arch.json` with a fingerprint and no `--target`, now the default |
+| Vivado platform | `hardware/vivado/create_platform.tcl` | Tested with Vivado 2025.2 (XSA builds and validates) |
+| Overlay build | `hardware/vitis/build_overlay.sh` | **Not yet run**; now checks that `ap_clk_2` = 2 × `aclk` |
 | ROS 2 inspection pipeline | `software/ros2_ws/` | Builds with ROS 2 Humble (19 packages, `colcon build`, checked in the `ros:humble` container) |
 | UAV simulation | `simulation/px4/setup_px4.sh` | Patch checked against PX4 v1.15.4; the Gazebo model and world it needs are **missing** (to be added; see `simulation/px4/README.md`) |
 
-All runs so far (training, validation, ROS 2 pipeline, CPU latency) were on a
-host PC. **Next step:** retrain with LeakyReLU, recompile, and run the DPU
-model and the ROS 2 pipeline on the KR260, including the on-board CPU baseline.
-| Quantisation and compilation | `software/training/run_vitis_ai.sh`, `software/training/quantise.py` | **Not yet run**; most likely to need debugging |
-| Vivado platform | `hardware/vivado/create_platform.tcl` | Tested with Vivado 2025.2 (XSA builds and validates) |
-| Overlay build | `hardware/vitis/build_overlay.sh` | **Not yet run** |
+**Next step:** train with LeakyReLU for 150 epochs, quantise and compile for
+the DPU-PYNQ B4096 overlay (`run_vitis_ai.sh` default), deploy with
+`deploy.sh` (default `DPU=b4096`) and run `--diagnose` on the KR260.
 
 ---
 
@@ -51,10 +52,10 @@ model and the ROS 2 pipeline on the KR260, including the on-board CPU baseline.
 | `datasets/aieb/labels/` | YOLO annotations, one `<image name>.txt` per image |
 | `datasets/aieb/splits/` | Fixed train / val / test lists (237 / 68 / 34 images) |
 | `datasets/aieb_640/` | The same images and split letterboxed to 640 × 640, labels rescaled to match; the inputs of the 100-epoch run in `experiments/results/aieb_train_100ep/` (`data.yaml` for YOLOv5) |
-| `models/aieb.xmodel` | Compiled model: YOLOv5s, 640 × 640 input, `DPUCZDX8G_ISA1_B512`, Vitis AI 3.5 |
+| `models/aieb.xmodel` | Compiled model: YOLOv5s, 640 × 640 input, `DPUCZDX8G_ISA1_B512`, Vitis AI 3.5 (**broken**, see below; replaced by `run_vitis_ai.sh`) |
 | `models/aieb_fp32.pt` | FP32 PyTorch checkpoint (YOLOv5s with SiLU, 100 epochs); used by the ROS 2 CPU inference node |
 | `models/classes.txt` | The 15 class names, one per line, **in class-ID order** |
-| `hardware/overlay/` | `dpu.bit`, `dpu.hwh`, `dpu.xclbin`: one B512 DPU + softmax, 300/600 MHz |
+| `hardware/overlay/` | `dpu.bit`, `dpu.hwh`, `dpu.xclbin`: one B512 DPU + softmax; DPU clocks 300/**400** MHz, which is wrong (kept for reference, not used by default) |
 | `software/training/` | Label import, dataset split, YOLOv5 training, Vitis AI quantisation and compilation |
 | `software/board/` | Detection script for the board and a deploy script |
 | `software/ros2_ws/src/` | ROS 2 packages of the inspection pipeline (`aieb_*`): camera, YOLO inference, class manager, spatial fusion, validators, cable-colour inspector, reasoning engine, reporting |
@@ -80,8 +81,18 @@ Generated output is not tracked by git. It goes to `datasets/aieb/split/`,
   `DPUCZDX8G_ISA1_B512_0101000016010200`.
 * `hardware/overlay/` holds one B512 DPU (ICP 8, OCP 8, PP 4, no URAM) plus the
   softmax kernel. It was built with Vivado 2023.1 for board `kr260_som:1.1`.
-* The model and the overlay match each other. The model will **not** run on
-  the default DPU-PYNQ KR260 overlay, which is B4096.
+* **Warning: `hardware/overlay/` cannot compute correctly.** Its `dpu.hwh`
+  shows the DPU's `aclk` at 300 MHz but its DSP clock `ap_clk_2` at
+  **400 MHz** (`clk_wiz_0/clk_out5`). The DPUCZDX8G runs its DSPs at double
+  data rate and needs `ap_clk_2` = 2 × `aclk` (600 MHz). On the KR260 it gives
+  noise for any model, and different results for the same image (22 Dec 2026,
+  `experiments/results/dpu_clock_2026_12_22/`). By default the project now
+  uses the DPU-PYNQ KR260 overlay installed with `pynq_dpu` (B4096,
+  fingerprint `0x101000016010407`, `software/training/arch_b4096.json`).
+  `hardware/vitis/build_overlay.sh` builds a correct B512 overlay and checks
+  the clocks.
+* The model and the overlay match each other (B512). Neither runs with the
+  default B4096 overlay without recompiling the model.
 * **Warning: `models/aieb.xmodel` does not work on the board** (checked on the
   KR260, 20 December 2026: its outputs are noise; see
   `experiments/results/int8_saturation_2026_12_20/`). Retrain and requantise
@@ -127,12 +138,13 @@ This is the KR260 the original model was run on (recorded on 28 November
 | DPU firmware | `/etc/vart.conf` → `firmware: /usr/lib/dpu.xclbin`, which is the B512 `hardware/overlay/dpu.xclbin` from this repository (MD5 `048436ccc8ccbeddd44d99a8f50ceaf6`) |
 
 The `pynq-dpu` 2.5 Python package runs here on top of the 3.5 runtime
-libraries. Note that the `dpu.xclbin` bundled inside the `pynq_dpu` package
-(MD5 `270aff550ad24574f5561f581380cd5d`) is a **different** overlay. A
-script that calls `DpuOverlay("dpu.bit")` from a folder with no `dpu.bit`
-falls back to that bundled one, and the B512 model will not load on it.
-Always keep `dpu.bit`, `dpu.hwh` and `dpu.xclbin` from `hardware/overlay/` next to the
-script, as `software/board/deploy.sh` does.
+libraries. The `dpu.xclbin` bundled inside the `pynq_dpu` package
+(MD5 `270aff550ad24574f5561f581380cd5d`) is the DPU-PYNQ KR260 overlay
+(B4096, 300/600 MHz). It is the default target since 22 December 2026:
+`aieb_detect_images.py` loads it when there is no `dpu.bit` next to the script
+(or with `--overlay bundled`), and `deploy.sh` (default `DPU=b4096`) removes
+any old `dpu.*` from the board folder. A B512 model will not load on it, and a
+B4096 model will not load on the B512 overlay.
 
 To compare another board with this one:
 
@@ -163,6 +175,13 @@ Do this before training anything. It proves that the board, overlay, runtime
 and detection script work, and it gives a baseline to compare the new model
 against.
 
+**Since 22 December 2026 the existing model and overlay are known to be broken**
+(see [the facts above](#facts-about-the-existing-model-and-overlay)), so step 0
+can no longer give a useful baseline. Check the board and runtime with DPU-PYNQ's
+own example instead: open `pynq-dpu/dpu_resnet50.ipynb` in Jupyter on the KR260
+and run it. It uses the same bundled B4096 overlay that the new model will use,
+and it should classify its sample images correctly. Then go on to step 1.
+
 1. Check the board against the [reference board setup](#reference-board-setup)
    using the commands at the end of that section. The essential points are
    the Vitis AI runtime packages at 3.5.0 and `pynq-dpu` installed in the
@@ -176,9 +195,12 @@ against.
    SPLIT=test software/board/deploy.sh <kr260-ip>   # only the 34 test images
    ```
 
-   The script copies the overlay, model, class list, detection script and the
-   images to `/root/jupyter_notebooks/aieb` on the board. That folder is
-   separate from `pynq-dpu/`, so the default overlay there is untouched.
+   The script copies the model, class list, detection script and the images
+   to `/root/jupyter_notebooks/aieb` on the board (with `DPU=b512`, also the
+   B512 overlay). That folder is separate from `pynq-dpu/`. It refuses to
+   deploy a model compiled for a different DPU than `DPU` (default `b4096`),
+   so the existing B512 `models/aieb.xmodel` needs `DPU=b512`, and it is
+   broken anyway: retrain first.
    `SPLIT` chooses the images: `all` (default, 339), `train`, `val` or `test`
    (`datasets/aieb/splits/`). The board's `images/` folder is replaced on
    every deploy, so it holds only the chosen split.
@@ -320,7 +342,8 @@ The script picks the environment automatically:
 To force one or the other, use `VAI_MODE=native` or `VAI_MODE=docker`.
 
 Either way, it calibrates on the images in `datasets/aieb/split/calib.txt`, exports the
-INT8 model, compiles it for B512 with `software/training/arch.json` and installs the
+INT8 model, compiles it for the DPU-PYNQ B4096 overlay with
+`software/training/arch_b4096.json` (`DPU=b512` for `arch_b512.json`) and installs the
 result as `models/aieb.xmodel`. The previous model is moved to
 `models/archive/`.
 
@@ -385,8 +408,11 @@ PX4, applies them and prints the build command. See
 
 ## Rebuilding the hardware (optional)
 
-The existing `hardware/overlay/` already matches the model. Rebuild it only to change
-the DPU configuration, such as size, clock or URAM use.
+The existing `hardware/overlay/` has a wrong DSP clock (400 MHz instead of
+600 MHz) and does not work. The default is the DPU-PYNQ B4096 overlay, which
+needs no rebuild. Rebuild only to use a B512 DPU, or to change the DPU
+configuration such as size, clock or URAM use. The build checks that
+`ap_clk_2` is 2 × `aclk`.
 
 1. **Tools.** Vivado + Vitis 2023.1 is recommended, because DPU IP v4.1
    (Vitis AI 3.5) is validated with that release. The platform script has
@@ -431,7 +457,8 @@ the DPU configuration, such as size, clock or URAM use.
    overlay:
 
    ```bash
-   ARCH_JSON=hardware/build/overlay/arch.json software/training/run_vitis_ai.sh
+   DPU=b512 ARCH_JSON=hardware/build/overlay/arch.json software/training/run_vitis_ai.sh
+   DPU=b512 OVERLAY_DIR=hardware/build/overlay software/board/deploy.sh <kr260-ip>
    ```
 
 ---
@@ -440,7 +467,8 @@ the DPU configuration, such as size, clock or URAM use.
 
 | Symptom | Likely cause and fix |
 | --- | --- |
-| Board: `fingerprint` or `DPU target` mismatch when loading the model | The model and overlay were built for different DPU configurations. Usually the script loaded the `pynq_dpu` package's bundled overlay because there was no `dpu.bit` in its folder. Put the three `hardware/overlay/dpu.*` files next to the script, or recompile with that overlay's `arch.json`. |
+| Board: `fingerprint` or `DPU target` mismatch when loading the model | The model and overlay were built for different DPU configurations. The default is the bundled B4096 overlay: compile with `DPU=b4096` (default) and deploy with `DPU=b4096` (default). For a B512 overlay use `DPU=b512` for both. |
+| Board: outputs are noise, and `--diagnose` reports "NOT DETERMINISTIC" or an `ap_clk_2` warning | The overlay's DPU clocks are wrong (e.g. `hardware/overlay/`). Use the bundled overlay (`DPU=b4096`). |
 | Board: `model has N output channels, which does not match 15 classes` | `classes.txt` on the board does not match the model. Redeploy. |
 | Board: no detections at all | Try `--conf 0.1`. Check that `aieb_meta.json` was deployed with the new model (wrong anchors give poor boxes). |
 | `prepare_dataset.py`: class with no examples | Label more images containing that class; a class the model never sees cannot be detected. |

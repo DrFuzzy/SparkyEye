@@ -3,7 +3,7 @@
 # vitis-ai-pytorch conda env, natively or in the Docker image). Normally
 # called by run_vitis_ai.sh; run from the repository root.
 set -euo pipefail
-arch="${ARCH_JSON:-software/training/arch.json}"
+arch="${ARCH_JSON:-software/training/arch_b4096.json}"
 
 python software/training/quantise.py --mode calib
 python software/training/quantise.py --mode test

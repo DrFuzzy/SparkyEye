@@ -105,6 +105,22 @@ cp -f binary_container_1/dpu.xclbin                 "$out/dpu.xclbin"
 arch_json="$(find binary_container_1 -name arch.json | head -n1 || true)"
 [[ -n "$arch_json" ]] && cp -f "$arch_json" "$out/arch.json"
 
+# The DPU's DSPs run at double data rate: ap_clk_2 must be exactly 2 x aclk.
+# The original hardware/overlay got 300 / 400 MHz and computes garbage.
+python3 - "$out/dpu.hwh" <<'PY'
+import re, sys
+text = open(sys.argv[1], errors="ignore").read()
+for mod in re.finditer(r'<MODULE [^>]*MODTYPE="DPUCZDX8G"[^>]*>(.*?)</MODULE>', text, re.S):
+    clk = {}
+    for port in re.finditer(r"<PORT ([^>]*)>", mod.group(1)):
+        a = dict(re.findall(r'(\w+)="([^"]*)"', port.group(1)))
+        if a.get("NAME") in ("aclk", "ap_clk_2") and a.get("CLKFREQUENCY"):
+            clk[a["NAME"]] = float(a["CLKFREQUENCY"]) / 1e6
+    print(f">> DPU clocks: aclk {clk.get('aclk', 0):.0f} MHz, ap_clk_2 {clk.get('ap_clk_2', 0):.0f} MHz")
+    if len(clk) != 2 or abs(clk["ap_clk_2"] / clk["aclk"] - 2.0) > 0.01:
+        sys.exit("ERROR: ap_clk_2 is not 2 x aclk; this overlay will compute garbage. Check prj_config [clock].")
+PY
+
 echo ">> Overlay written to $out"
 ls -l "$out"
 echo "Compile the model against $out/arch.json so its fingerprint matches this overlay."

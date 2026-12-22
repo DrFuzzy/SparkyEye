@@ -101,6 +101,51 @@ def colour_for(cls):
     return tuple(int(c) for c in rng.integers(64, 256, 3))
 
 
+# ----------------------------------------------------------------- overlay --
+# Overlays known not to work, by MD5 of the .bit file.
+KNOWN_BAD_OVERLAYS = {
+    "316132b7a6132d97d4cdc8c7dca2e327":
+        "the B512 overlay in hardware/overlay (Nov 2026): its DPU DSP clock ap_clk_2 is 400 MHz "
+        "instead of 2 x 300 = 600 MHz, so the DPU computes garbage "
+        "(experiments/results/dpu_clock_2026_12_22). Use the DPU-PYNQ overlay (--overlay bundled) "
+        "with a model compiled for B4096, or rebuild the overlay (hardware/vitis/build_overlay.sh).",
+}
+
+
+def resolve_overlay(arg, here):
+    """'bundled' (or no dpu.bit next to the script) -> the overlay shipped with pynq_dpu for this board."""
+    if arg == "bundled" or (arg == "auto" and not (here / "dpu.bit").exists()):
+        import pynq_dpu
+        return Path(pynq_dpu.__file__).resolve().parent / "dpu.bit"
+    return here / "dpu.bit" if arg == "auto" else Path(arg)
+
+
+def check_overlay(bit):
+    """Print the overlay's MD5 and DPU clocks; warn if ap_clk_2 is not 2 x aclk (from the .hwh next to it)."""
+    import hashlib
+    import re
+    digest = hashlib.md5(bit.read_bytes()).hexdigest()
+    print(f"overlay {bit} (MD5 {digest})")
+    if digest in KNOWN_BAD_OVERLAYS:
+        print(f"WARNING: this overlay cannot compute correctly: {KNOWN_BAD_OVERLAYS[digest]}")
+    hwh = bit.with_suffix(".hwh")
+    if not hwh.exists():
+        return
+    text = hwh.read_text(errors="ignore")
+    for mod in re.finditer(r'<MODULE [^>]*MODTYPE="DPUCZDX8G"[^>]*>(.*?)</MODULE>', text, re.S):
+        clocks = {}
+        for port in re.finditer(r"<PORT ([^>]*)>", mod.group(1)):
+            attrs = dict(re.findall(r'(\w+)="([^"]*)"', port.group(1)))
+            if attrs.get("NAME") in ("aclk", "ap_clk_2") and attrs.get("CLKFREQUENCY"):
+                clocks[attrs["NAME"]] = float(attrs["CLKFREQUENCY"]) / 1e6
+        if len(clocks) == 2:
+            ratio = clocks["ap_clk_2"] / clocks["aclk"]
+            print(f"DPU clocks: aclk {clocks['aclk']:.0f} MHz, ap_clk_2 {clocks['ap_clk_2']:.0f} MHz")
+            if abs(ratio - 2.0) > 0.01:
+                print(f"WARNING: ap_clk_2 must be exactly 2 x aclk (DSP double data rate); here it is "
+                      f"{ratio:.2f} x.\n         The DPU will return garbage. Use another overlay.")
+
+
 # --------------------------------------------------------------------- DPU --
 SATURATION_LOGIT = 8.0   # sigmoid(8) = 0.9997: a logit beyond this prints as a score of 1.00
 
@@ -215,6 +260,13 @@ def diagnose(dpu, rgb, out_dir, reference=None):
             describe(results[io])
         except Exception as exc:  # a runtime may reject one buffer type
             print(f"  failed: {exc}")
+    if "int8" in results:
+        again = dpu.run(rgb, io="int8")
+        diff = max(float(np.abs(a - b).max()) for a, b in zip(results["int8"], again))
+        print(f"\n[determinism] same image twice with int8 buffers: max |diff| {diff:.4f}")
+        if diff > 0:
+            print("  NOT DETERMINISTIC: the DPU gives different results for the same input. This is a hardware\n"
+                  "  problem (overlay clocks, timing or memory), not the model. Check the DPU clocks above.")
     if "int8" in results and "float" in results:
         for k, (a, b) in enumerate(zip(results["int8"], results["float"])):
             print(f"  int8 vs float buffers, output {k}: max |diff| {np.abs(a - b).max():.4f}")
@@ -245,7 +297,9 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--images", type=Path, default=here / "images")
     ap.add_argument("--output", type=Path, default=here / "results")
-    ap.add_argument("--overlay", type=Path, default=here / "dpu.bit")
+    ap.add_argument("--overlay", default="auto",
+                    help="dpu.bit to load; 'bundled' = the DPU-PYNQ overlay of the pynq_dpu package "
+                         "(B4096); default: dpu.bit next to this script if present, else bundled")
     ap.add_argument("--model", type=Path, default=here / "aieb.xmodel")
     ap.add_argument("--classes", type=Path, default=here / "classes.txt")
     ap.add_argument("--meta", type=Path, default=here / "aieb_meta.json",
@@ -278,7 +332,9 @@ def main():
     if not images:
         raise SystemExit(f"no images found in {args.images}")
 
-    dpu = AiebDpu(args.overlay, args.model, io=args.io)
+    overlay = resolve_overlay(args.overlay, here)
+    check_overlay(overlay)
+    dpu = AiebDpu(overlay, args.model, io=args.io)
     dpu.print_tensors()
     size = dpu.input_size
     channels = dpu.out_shapes[dpu.order[0]][-1]
